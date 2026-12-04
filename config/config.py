@@ -34,6 +34,9 @@ LMSTUDIO_TOP_P = float(os.getenv('LMSTUDIO_TOP_P', '0.9'))
 LMSTUDIO_REQUEST_TIMEOUT = int(os.getenv('LMSTUDIO_REQUEST_TIMEOUT', '900'))
 # OpenAI-compatible sunucu API anahtarı (opsiyonel; boş = auth gönderilmez)
 AI_API_KEY = os.getenv('AI_API_KEY', '').strip()
+# DZT-15: Modelin düşünme (think/reasoning) üretimini provider parametreleriyle
+# kapat. false yapılırsa model düşünür; çıktı temizliği yine de uygulanır.
+AI_DISABLE_THINKING = os.getenv('AI_DISABLE_THINKING', 'true').lower() == 'true'
 
 # ---- AI özet üretimi ----
 # Toplu özet üretiminde eşzamanlı LLM isteği sayısı (thread havuzu boyutu).
