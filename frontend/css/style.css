@@ -108,6 +108,57 @@ body {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
     cursor: pointer;
     transition: all 0.3s;
+    position: relative;
+    overflow: hidden;
+}
+
+.project-card-accent {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 5px;
+}
+
+.project-metrics {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 8px 0 10px;
+}
+
+.project-metric {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+}
+
+.project-metric-label {
+    width: 30px;
+    font-weight: 600;
+    color: #555;
+    text-align: right;
+}
+
+.project-metric-bar {
+    flex: 1;
+    height: 7px;
+    background: #ecf0f1;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.project-metric-fill {
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.4s ease;
+}
+
+.project-metric-pct {
+    width: 36px;
+    text-align: right;
+    font-weight: 600;
 }
 
 .project-card:hover {
