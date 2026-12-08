@@ -2048,9 +2048,11 @@ async function loadDiagramData() {
                         id: node.id.toString(),
                         label: node.label,
                         type: node.type,
-                        summary: node.summary
+                        summary: node.summary,
+                        is_external: !!node.is_external,
+                        external_source: node.external_source || ''
                     },
-                    classes: (node.is_entry_point ? 'entry ' : '') + (node.type || '')
+                    classes: (node.is_entry_point ? 'entry ' : '') + (node.type || '') + (node.is_external ? ' external-node' : '')
                 })),
                 ...data.edges
                     // Filter out edges with nonexistent nodes (defensive check)
@@ -2058,8 +2060,10 @@ async function loadDiagramData() {
                     .map(edge => ({
                         data: {
                             source: edge.from.toString(),
-                            target: edge.to.toString()
-                        }
+                            target: edge.to.toString(),
+                            call_type: edge.call_type || ''
+                        },
+                        classes: edge.call_type === 'external_call' ? 'external-edge' : ''
                     }))
             ],
             style: [
@@ -2092,6 +2096,14 @@ async function loadDiagramData() {
                     }
                 },
                 {
+                    selector: 'node.external-node',
+                    style: {
+                        'background-color': '#8e44ad',
+                        'border-style': 'dashed',
+                        'border-color': '#6c3483'
+                    }
+                },
+                {
                     selector: 'edge',
                     style: {
                         'line-color': '#95a5a6',
@@ -2099,6 +2111,14 @@ async function loadDiagramData() {
                         'target-arrow-shape': 'triangle',
                         'curve-style': 'bezier',
                         'width': 2
+                    }
+                },
+                {
+                    selector: 'edge.external-edge',
+                    style: {
+                        'line-color': '#8e44ad',
+                        'target-arrow-color': '#8e44ad',
+                        'line-style': 'dashed'
                     }
                 },
                 {

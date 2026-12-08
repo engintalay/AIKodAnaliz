@@ -13,7 +13,8 @@ def get_diagram_data(project_id):
         # Get all functions with qualified names (include class_name for disambiguation)
         # REDUCED from 50 to 30 nodes to minimize memory usage
         func_rows = db.execute_query(
-            '''SELECT id, function_name, function_type, file_id, ai_summary, class_name
+            '''SELECT id, function_name, function_type, file_id, ai_summary, class_name,
+                      is_external, external_source, external_kind
             FROM functions WHERE project_id = ? AND function_name != 'if' LIMIT 30''',
             (project_id,)
         )
@@ -29,7 +30,7 @@ def get_diagram_data(project_id):
         
         # Get dependencies
         dep_rows = db.execute_query(
-            '''SELECT caller_function_id, callee_function_id 
+            '''SELECT caller_function_id, callee_function_id, call_type
             FROM function_calls WHERE project_id = ?''',
             (project_id,)
         )
@@ -56,7 +57,10 @@ def get_diagram_data(project_id):
                 'type': row[2],
                 'summary': row[4] or 'No summary',
                 'title': f"{qualified_label} ({row[2]})",
-                'is_entry_point': is_entry
+                'is_entry_point': is_entry,
+                'is_external': bool(row[6]),
+                'external_source': row[7],
+                'external_kind': row[8]
             })
         
         # Build edges - only include edges where both source and target exist in nodes
@@ -68,7 +72,8 @@ def get_diagram_data(project_id):
             if from_id in node_ids and to_id in node_ids:
                 edges.append({
                     'from': from_id,
-                    'to': to_id
+                    'to': to_id,
+                    'call_type': row[2]
                 })
         
         return jsonify({
