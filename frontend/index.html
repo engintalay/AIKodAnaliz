@@ -69,10 +69,13 @@
             <!-- Projects Section -->
             <div id="projectsSection" class="section visible">
                 <h2>Projeler</h2>
-                <div style="display: flex; gap: 0.5rem; margin-bottom: 1rem;">
+                <div style="display: flex; gap: 0.5rem; margin-bottom: 1rem; align-items: center; flex-wrap: wrap;">
                     <button class="btn btn-primary" onclick="showUpload()">+ Yeni Proje</button>
                     <button class="btn btn-secondary" onclick="document.getElementById('importProjectFile').click()">📥 Proje İçe Aktar</button>
                     <input type="file" id="importProjectFile" accept=".aikodanaliz" style="display:none;" onchange="importProject(event)">
+                    <input type="text" id="projectSearchInput" class="project-search-input"
+                        placeholder="🔍 Proje ara (ad veya açıklama)"
+                        oninput="filterProjects()" autocomplete="off">
                 </div>
                 <div id="projectsList" class="projects-grid">
                     <!-- Projects akan buraya yüklenecek -->

@@ -112,6 +112,22 @@ body {
     overflow: hidden;
 }
 
+.project-search-input {
+    flex: 1;
+    min-width: 220px;
+    max-width: 360px;
+    padding: 0.55rem 0.8rem;
+    border: 1px solid #d1d5da;
+    border-radius: 6px;
+    font-size: 0.9rem;
+}
+
+.project-search-input:focus {
+    outline: none;
+    border-color: #3498db;
+    box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.15);
+}
+
 .project-card-accent {
     position: absolute;
     top: 0;
