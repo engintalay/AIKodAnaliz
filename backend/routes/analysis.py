@@ -405,7 +405,8 @@ def analyze_project(project_id):
             'SELECT function_name, class_name, ai_summary FROM functions WHERE project_id = ?',
             (project_id,)
         )
-        for r in existing_rows:
+        for row in existing_rows:
+            r = dict(row)
             kval = f"{r['class_name']}.{r['function_name']}" if r.get('class_name') else r['function_name']
             if r.get('ai_summary'):
                 preserved_summaries[kval] = r['ai_summary']
@@ -460,6 +461,8 @@ def analyze_project(project_id):
         total_files = len(rows) if rows else 1
         
         for idx, row in enumerate(rows):
+            if task_id:
+                progress_tracker.raise_if_cancelled(task_id)
             file_id = row[0]
             content = row[1]
             language = row[2]
@@ -642,6 +645,8 @@ def analyze_project(project_id):
         inserted_pairs = set()
         
         for idx, caller in enumerate(funcs_data):
+            if task_id:
+                progress_tracker.raise_if_cancelled(task_id)
             # Extract caller's block
             lines = caller['content'].split('\n')
             start = max(0, caller['start_line'] - 1)
@@ -805,6 +810,12 @@ def analyze_project(project_id):
             'files_skipped_failed': skipped_with_error
         }), 200
     
+    except TaskCancelled:
+        if task_id:
+            progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        logger.info(f"Analysis cancelled for project {project_id}")
+        return jsonify({'error': 'İptal edildi', 'cancelled': True, 'task_id': task_id}), 200
+
     except Exception as e:
         if task_id:
             progress_tracker.complete(task_id, success=False, message=f'Analiz hatası: {e}')
