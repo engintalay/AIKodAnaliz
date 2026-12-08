@@ -52,6 +52,7 @@
             <div class="nav-menu">
                 <span id="userInfo"></span>
                 <a href="#" onclick="loadProjects(); return false;">Projeler</a>
+                <a href="#" onclick="showGlobalSearch(); return false;">🔎 Arama</a>
                 <a href="#" onclick="showReport(); return false;">📊 Rapor</a>
                 <a href="#" onclick="showAiJobs(); return false;">🤖 AI İşleri</a>
                 <a href="#" id="adminLink" style="display:none;" onclick="showAdminPanel(); return false;">⚙️
@@ -80,6 +81,23 @@
                 <div id="projectsList" class="projects-grid">
                     <!-- Projects akan buraya yüklenecek -->
                 </div>
+            </div>
+
+            <!-- Global Search Section (GELIS35) -->
+            <div id="globalSearchSection" class="section">
+                <h2>🔎 Global Arama</h2>
+                <p class="global-search-hint">
+                    Tüm projelerde fonksiyon adı, sınıf, paket, dosya adı, açıklama ve AI analizlerinde arar.
+                    Sonuçlar en alakalıdan en alakasıza sıralanır.
+                </p>
+                <div class="global-search-bar">
+                    <input type="text" id="globalSearchInput" class="global-search-input"
+                        placeholder="Fonksiyon, sınıf, açıklama veya AI analizi ara..."
+                        autocomplete="off">
+                    <button class="btn btn-primary" onclick="runGlobalSearch()">Ara</button>
+                </div>
+                <div id="globalSearchMeta" class="global-search-meta"></div>
+                <div id="globalSearchResults" class="global-search-results"></div>
             </div>
 
             <!-- Upload Section -->

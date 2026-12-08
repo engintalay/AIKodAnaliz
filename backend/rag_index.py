@@ -671,6 +671,154 @@ class RagIndex:
         return result
 
     @classmethod
+    def search_global(cls, query: str, project_ids: list[int], limit: int = 50) -> list:
+        """GELIS35: Global search across all accessible projects.
+
+        Searches function name, class, package, file name, AI summary and
+        description. FTS5/BM25 provides ranked candidates; a LIKE pass covers
+        fields that are not in the FTS index (description) and substring
+        matches (e.g. "Cache" -> "SabitCacheNesneleri"). Results are ordered
+        from most to least relevant.
+        """
+        q = (query or '').strip()
+        if not q or not project_ids:
+            return []
+
+        scope = [int(pid) for pid in project_ids]
+        scope_ph = ','.join('?' * len(scope))
+        limit = max(1, min(int(limit or 50), 200))
+
+        fts_scores = {}   # function_id -> normalized 0..1
+        like_scores = {}  # function_id -> normalized 0..1
+        match_fields = {}
+
+        # --- FTS5 / BM25 (column weights: name, class, package, summary, file) ---
+        try:
+            for mode in ('AND', 'OR'):
+                fts_query = _build_fts_match_query(q, mode=mode)
+                if not fts_query:
+                    break
+                rows = db.execute_query(
+                    f'''SELECT function_id,
+                               bm25(fts_functions, 8.0, 4.0, 2.0, 3.0, 1.0) AS score
+                        FROM fts_functions
+                        WHERE fts_functions MATCH ? AND function_id IN (
+                            SELECT id FROM functions WHERE project_id IN ({scope_ph})
+                        )
+                        ORDER BY score LIMIT ?''',
+                    [fts_query] + scope + [limit * 4]
+                )
+                if rows:
+                    best = min(r[1] for r in rows)
+                    for r in rows:
+                        fid, bm = r[0], r[1]
+                        norm = (abs(bm) / abs(best)) if best < 0 else 0.0
+                        fts_scores[fid] = max(fts_scores.get(fid, 0.0), norm)
+                        match_fields.setdefault(fid, 'fts')
+                    break
+        except Exception as e:
+            logger.warning(f"Global FTS search error: {e}")
+
+        # --- LIKE pass (substring + description) ---
+        try:
+            import re as _re
+            tokens = []
+            seen = set()
+            for word in q.split():
+                for part in word.split('.'):
+                    tc = _re.sub(r'[^\w]', '', part).lower()
+                    if len(tc) >= 2 and tc not in seen:
+                        tokens.append(tc)
+                        seen.add(tc)
+            tokens = tokens[:6]
+
+            if tokens:
+                field_weights = [
+                    ('f.function_name', 1.0),
+                    ('f.class_name', 0.6),
+                    ('f.package_name', 0.4),
+                    ('f.ai_summary', 0.5),
+                    ('f.description', 0.5),
+                    ('sf.file_name', 0.3),
+                ]
+                or_parts = []
+                params = []
+                for token in tokens:
+                    t = f'%{token}%'
+                    for col, _w in field_weights:
+                        or_parts.append(f'LOWER(COALESCE({col}, "")) LIKE ?')
+                        params.append(t)
+
+                rows = db.execute_query(
+                    f'''SELECT f.id, f.function_name, f.class_name, f.package_name,
+                               f.ai_summary, f.description, sf.file_name
+                        FROM functions f
+                        LEFT JOIN source_files sf ON f.file_id = sf.id
+                        WHERE f.project_id IN ({scope_ph}) AND ({' OR '.join(or_parts)})
+                        LIMIT ?''',
+                    scope + params + [limit * 4]
+                )
+                for row in rows:
+                    fid = row[0]
+                    hay = {
+                        'f.function_name': (row[1] or '').lower(),
+                        'f.class_name': (row[2] or '').lower(),
+                        'f.package_name': (row[3] or '').lower(),
+                        'f.ai_summary': (row[4] or '').lower(),
+                        'f.description': (row[5] or '').lower(),
+                        'sf.file_name': (row[6] or '').lower(),
+                    }
+                    total = 0.0
+                    matched = []
+                    for token in tokens:
+                        for col, w in field_weights:
+                            if token in hay[col]:
+                                total += w
+                                matched.append(col.split('.')[-1])
+                    if total > 0:
+                        like_scores[fid] = min(1.0, total / 2.0)
+                        if fid not in match_fields:
+                            match_fields[fid] = matched[0] if matched else 'like'
+        except Exception as e:
+            logger.warning(f"Global LIKE search error: {e}")
+
+        all_ids = set(fts_scores) | set(like_scores)
+        if not all_ids:
+            return []
+
+        combined = {}
+        for fid in all_ids:
+            combined[fid] = max(fts_scores.get(fid, 0.0),
+                                like_scores.get(fid, 0.0) * 0.95)
+
+        ranked = sorted(combined, key=lambda fid: combined[fid], reverse=True)[:limit]
+        placeholders = ','.join('?' * len(ranked))
+        rows = db.execute_query(
+            f'''SELECT f.id, f.function_name, f.class_name, f.package_name,
+                       f.ai_summary, f.description, f.signature, sf.file_name,
+                       f.project_id, p.name AS project_name
+                FROM functions f
+                LEFT JOIN source_files sf ON f.file_id = sf.id
+                LEFT JOIN projects p ON f.project_id = p.id
+                WHERE f.id IN ({placeholders})''',
+            ranked
+        )
+        row_map = {dict(r)['id']: dict(r) for r in rows}
+        results = []
+        for fid in ranked:
+            item = row_map.get(fid)
+            if not item:
+                continue
+            qualified = item['function_name']
+            if item.get('class_name'):
+                qualified = f"{item['class_name']}.{qualified}"
+            item['qualified_name'] = qualified
+            item['score'] = round(combined[fid], 4)
+            item['match_field'] = match_fields.get(fid, 'fts')
+            results.append(item)
+        return results
+
+    @classmethod
     def search_doc_chunks(cls, project_id: int, query: str, limit: int = 5,
                           project_ids: list[int] | None = None) -> list:
         """Search doc_chunks embeddings for relevant document passages.

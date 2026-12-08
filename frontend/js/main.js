@@ -84,6 +84,174 @@ function goBack() {
     loadProjects();
 }
 
+// ============================================
+// SECTION: Global Search (GELIS35)
+// ============================================
+
+function _gsEscape(value) {
+    return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function showGlobalSearch(query) {
+    showSection('globalSearchSection');
+    const input = document.getElementById('globalSearchInput');
+    if (!input) return;
+    if (typeof query === 'string' && query.trim()) {
+        input.value = query;
+        runGlobalSearch();
+    } else {
+        input.focus();
+    }
+}
+
+async function runGlobalSearch() {
+    const input = document.getElementById('globalSearchInput');
+    const meta = document.getElementById('globalSearchMeta');
+    const list = document.getElementById('globalSearchResults');
+    if (!input || !meta || !list) return;
+
+    const q = input.value.trim();
+    if (!q) {
+        meta.textContent = 'Aramak için bir şey yazın.';
+        list.innerHTML = '';
+        return;
+    }
+
+    meta.textContent = '⏳ Aranıyor...';
+    list.innerHTML = '';
+
+    try {
+        const response = await fetch(`${API_URL}/search/global?q=${encodeURIComponent(q)}&limit=50`);
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.error || 'Arama başarısız');
+        }
+        // Keep the URL shareable without triggering a hashchange loop.
+        try {
+            history.replaceState(null, '', `#/search?q=${encodeURIComponent(q)}`);
+        } catch (e) { /* ignore */ }
+        renderGlobalSearchResults(data.results || [], q);
+    } catch (error) {
+        meta.textContent = 'Hata: ' + error.message;
+    }
+}
+
+function renderGlobalSearchResults(results, query) {
+    const meta = document.getElementById('globalSearchMeta');
+    const list = document.getElementById('globalSearchResults');
+    if (!meta || !list) return;
+
+    if (!results.length) {
+        meta.textContent = `"${query}" için eşleşen fonksiyon bulunamadı.`;
+        list.innerHTML = '';
+        return;
+    }
+
+    meta.textContent = `"${query}" için ${results.length} sonuç bulundu (en alakalıdan en alakasıza).`;
+
+    list.innerHTML = results.map(item => {
+        const projectName = item.project_name || `Proje #${item.project_id}`;
+        const title = item.qualified_name || item.function_name || '(isimsiz)';
+        const fileName = item.file_name || '';
+        const snippetSource = item.ai_summary || item.description || '';
+        const snippet = snippetSource.length > 240
+            ? snippetSource.slice(0, 240).trim() + '...'
+            : snippetSource;
+        const scorePct = Math.round((Number(item.score) || 0) * 100);
+        const matchLabel = item.match_field && item.match_field !== 'fts'
+            ? ` · ${_gsEscape(item.match_field)}`
+            : '';
+
+        return `
+            <div class="global-result-card">
+                <div class="global-result-head">
+                    <span class="global-result-project">📁 ${_gsEscape(projectName)}</span>
+                    <span class="global-result-score" title="Alaka skoru">%${scorePct}${matchLabel}</span>
+                </div>
+                <h4 class="global-result-title">${_gsEscape(title)}</h4>
+                ${fileName ? `<div class="global-result-file">📄 ${_gsEscape(fileName)}</div>` : ''}
+                ${snippet ? `<p class="global-result-snippet">${_gsEscape(snippet)}</p>` : ''}
+                <div class="global-result-actions">
+                    <button class="btn btn-secondary btn-sm" onclick="openGlobalChat(${item.project_id})">💬 Sohbete Git</button>
+                    <button class="btn btn-secondary btn-sm" onclick="openGlobalFunction(${item.project_id}, ${item.id})">🔧 Fonksiyona Git</button>
+                    <button class="btn btn-secondary btn-sm" onclick="copyGlobalLink(${item.project_id}, ${item.id})">🔗 Link</button>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+async function openGlobalChat(projectId) {
+    const target = `#/project/${projectId}/chat`;
+    if (window.location.hash === target) {
+        await handleHashRoute();
+    } else {
+        window.location.hash = target;
+    }
+}
+
+async function openGlobalFunction(projectId, functionId) {
+    const target = `#/project/${projectId}/function/${functionId}`;
+    if (window.location.hash === target) {
+        await handleHashRoute();
+    } else {
+        window.location.hash = target;
+    }
+}
+
+function copyGlobalLink(projectId, functionId) {
+    const url = `${window.location.origin}${window.location.pathname}#/project/${projectId}/function/${functionId}`;
+    const done = () => showSuccess('Bağlantı', '🔗 Bağlantı panoya kopyalandı.');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done).catch(() => {
+            window.prompt('Bağlantıyı kopyalayın:', url);
+        });
+    } else {
+        window.prompt('Bağlantıyı kopyalayın:', url);
+    }
+}
+
+async function handleHashRoute() {
+    const raw = (window.location.hash || '').replace(/^#/, '');
+    if (!raw) return false;
+
+    const [pathPart, queryPart] = raw.split('?');
+    const parts = pathPart.split('/').filter(Boolean);
+
+    if (parts[0] === 'search') {
+        const params = new URLSearchParams(queryPart || '');
+        showGlobalSearch(params.get('q') || '');
+        return true;
+    }
+
+    if (parts[0] === 'project' && parts[1]) {
+        const projectId = parseInt(parts[1], 10);
+        if (!projectId) return false;
+
+        await viewProject(projectId);
+
+        const sub = parts[2];
+        if (sub === 'chat') {
+            switchTab('chat');
+            initChatTab();
+        } else if (sub === 'function' && parts[3]) {
+            const functionId = parseInt(parts[3], 10);
+            if (functionId) {
+                switchTab('functions');
+                await showFunctionDetails(functionId);
+            }
+        }
+        return true;
+    }
+
+    return false;
+}
+
 function switchTab(tabName) {
     document.querySelectorAll('#projectDetailSection .tab-content').forEach(tab => tab.style.display = 'none');
     document.querySelectorAll('#projectDetailSection .tab-btn').forEach(btn => btn.classList.remove('active'));
@@ -4791,7 +4959,7 @@ async function fetchGitInfo() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
     // Setup login form
     const loginForm = document.getElementById('loginForm');
     if (loginForm) {
@@ -4852,9 +5020,27 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // GELIS35: global search — Enter key support
+    const globalSearchInput = document.getElementById('globalSearchInput');
+    if (globalSearchInput) {
+        globalSearchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                runGlobalSearch();
+            }
+        });
+    }
+
+    // GELIS35: hash-based deep links (#/search?q=..., #/project/<id>/chat, ...)
+    window.addEventListener('hashchange', () => {
+        handleHashRoute();
+    });
+
     // Check session on page load
     if (checkSession()) {
-        loadProjects();
+        const routed = await handleHashRoute();
+        if (!routed) {
+            loadProjects();
+        }
     }
 });
 

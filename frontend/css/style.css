@@ -1742,3 +1742,118 @@ code {
         justify-content: flex-start;
     }
 }
+/* ============================================
+   GELIS35: Global Search
+   ============================================ */
+.global-search-hint {
+    color: #5b6b7c;
+    font-size: 14px;
+    margin: 0 0 16px;
+}
+
+.global-search-bar {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+}
+
+.global-search-input {
+    flex: 1;
+    padding: 10px 14px;
+    border: 1px solid #cfd8e3;
+    border-radius: 6px;
+    font-size: 15px;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.global-search-input:focus {
+    border-color: #4a90d9;
+    box-shadow: 0 0 0 3px rgba(74, 144, 217, 0.15);
+}
+
+.global-search-meta {
+    color: #5b6b7c;
+    font-size: 13px;
+    margin-bottom: 12px;
+    min-height: 18px;
+}
+
+.global-search-results {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.global-result-card {
+    background: #fff;
+    border: 1px solid #e1e8f0;
+    border-left: 4px solid #4a90d9;
+    border-radius: 8px;
+    padding: 14px 16px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+    transition: box-shadow 0.2s, transform 0.2s;
+}
+
+.global-result-card:hover {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    transform: translateY(-1px);
+}
+
+.global-result-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.global-result-project {
+    display: inline-block;
+    background: #eef4fb;
+    color: #2c5f8a;
+    border: 1px solid #cfe0f2;
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.global-result-score {
+    color: #7a8a99;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.global-result-title {
+    margin: 0 0 4px;
+    font-size: 16px;
+    color: #1f2d3d;
+    word-break: break-word;
+}
+
+.global-result-file {
+    color: #7a8a99;
+    font-size: 12px;
+    margin-bottom: 6px;
+    word-break: break-all;
+}
+
+.global-result-snippet {
+    margin: 0 0 10px;
+    color: #44515f;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+}
+
+.global-result-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.global-result-actions .btn-sm {
+    padding: 5px 10px;
+    font-size: 12px;
+}
