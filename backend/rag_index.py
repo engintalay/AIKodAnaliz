@@ -505,23 +505,43 @@ class RagIndex:
     # Hybrid search
     # ----------------------------------------------------------------
 
+    @staticmethod
+    def _project_scope(project_id: int, project_ids: list[int] | None = None) -> list[int]:
+        """Return the project ids to search.
+
+        Backward compatible: when `project_ids` is None only `project_id` is used.
+        GELIS32: callers pass an explicit list (already permission-filtered) for
+        cross-project search.
+        """
+        if project_ids:
+            return [int(pid) for pid in project_ids]
+        return [int(project_id)]
+
     @classmethod
-    def search(cls, project_id: int, query: str, limit: int = 10, function_ids: list[int] | None = None) -> list:
+    def search(cls, project_id: int, query: str, limit: int = 10,
+               function_ids: list[int] | None = None,
+               project_ids: list[int] | None = None) -> list:
         """Hybrid search: embedding cosine sim + FTS5 BM25, with LIKE fallback.
 
         If `function_ids` is provided, returns those functions (in same order) without running a search.
+        GELIS32: `project_ids` extends the search to multiple projects (cross-project).
         Returns list of dicts matching the shape of _search_functions output, with an added `score` field.
         """
+        scope = cls._project_scope(project_id, project_ids)
+        scope_placeholders = ','.join('?' * len(scope))
+
         if function_ids:
             # Return explicit selection (used when user chooses RAG hits before asking the LLM)
             placeholders = ','.join('?' * len(function_ids))
             rows = db.execute_query(
                 f'''SELECT f.id, f.function_name, f.class_name, f.package_name,
-                           f.ai_summary, f.signature, sf.file_name
+                           f.ai_summary, f.signature, sf.file_name,
+                           f.project_id, p.name AS project_name
                     FROM functions f
                     LEFT JOIN source_files sf ON f.file_id = sf.id
-                    WHERE f.project_id = ? AND f.id IN ({placeholders})''',
-                [project_id] + function_ids
+                    LEFT JOIN projects p ON f.project_id = p.id
+                    WHERE f.project_id IN ({scope_placeholders}) AND f.id IN ({placeholders})''',
+                scope + function_ids
             )
             row_map = {dict(r)['id']: dict(r) for r in rows}
             result = [dict(row_map[fid], score=1.0) for fid in function_ids if fid in row_map]
@@ -534,8 +554,8 @@ class RagIndex:
         try:
             current_model = get_embedding_model()
             count_rows = db.execute_query(
-                'SELECT COUNT(*) FROM function_embeddings WHERE project_id = ? AND model_name = ?',
-                (project_id, current_model)
+                f'SELECT COUNT(*) FROM function_embeddings WHERE project_id IN ({scope_placeholders}) AND model_name = ?',
+                scope + [current_model]
             )
             embedding_count = count_rows[0][0] if count_rows else 0
 
@@ -543,8 +563,8 @@ class RagIndex:
                 query_vec = _get_embedding(query)
                 if query_vec:
                     stored = db.execute_query(
-                        'SELECT function_id, embedding FROM function_embeddings WHERE project_id = ? AND model_name = ?',
-                        (project_id, current_model)
+                        f'SELECT function_id, embedding FROM function_embeddings WHERE project_id IN ({scope_placeholders}) AND model_name = ?',
+                        scope + [current_model]
                     )
                     raw_sims = {}
                     for row in stored:
@@ -569,8 +589,8 @@ class RagIndex:
         fts_hits = {}  # function_id → bm25_score (negative = better)
         try:
             fts_count = db.execute_query(
-                "SELECT COUNT(*) FROM fts_functions WHERE function_id IN (SELECT id FROM functions WHERE project_id = ?)",
-                (project_id,)
+                f"SELECT COUNT(*) FROM fts_functions WHERE function_id IN (SELECT id FROM functions WHERE project_id IN ({scope_placeholders}))",
+                scope
             )
             if fts_count and fts_count[0][0] > 0:
                 # AND is precise but fails on natural-language queries
@@ -581,13 +601,13 @@ class RagIndex:
                     if not fts_query:
                         break
                     fts_rows = db.execute_query(
-                        '''SELECT function_id, bm25(fts_functions) as score
+                        f'''SELECT function_id, bm25(fts_functions) as score
                            FROM fts_functions
                            WHERE fts_functions MATCH ? AND function_id IN (
-                               SELECT id FROM functions WHERE project_id = ?
+                               SELECT id FROM functions WHERE project_id IN ({scope_placeholders})
                            )
                            ORDER BY score LIMIT ?''',
-                        (fts_query, project_id, limit * 2)
+                        [fts_query] + scope + [limit * 2]
                     )
                     if fts_rows:
                         for row in fts_rows:
@@ -624,9 +644,11 @@ class RagIndex:
             placeholders = ','.join('?' * len(ranked))
             rows = db.execute_query(
                 f'''SELECT f.id, f.function_name, f.class_name, f.package_name,
-                           f.ai_summary, f.signature, sf.file_name
+                           f.ai_summary, f.signature, sf.file_name,
+                           f.project_id, p.name AS project_name
                     FROM functions f
                     LEFT JOIN source_files sf ON f.file_id = sf.id
+                    LEFT JOIN projects p ON f.project_id = p.id
                     WHERE f.id IN ({placeholders})''',
                 ranked
             )
@@ -643,20 +665,24 @@ class RagIndex:
 
         # Step 5: Fallback to LIKE search
         logger.debug("RAG index miss — falling back to LIKE search")
-        result = cls._like_fallback(project_id, query, limit)
+        result = cls._like_fallback(project_id, query, limit, project_ids=scope)
         for item in result:
             item['score'] = 0.1
         return result
 
     @classmethod
-    def search_doc_chunks(cls, project_id: int, query: str, limit: int = 5) -> list:
+    def search_doc_chunks(cls, project_id: int, query: str, limit: int = 5,
+                          project_ids: list[int] | None = None) -> list:
         """Search doc_chunks embeddings for relevant document passages.
-        Returns list of dicts: {file_name, chunk_index, content, score}"""
+        GELIS32: `project_ids` extends the search to multiple projects.
+        Returns list of dicts: {file_name, chunk_index, content, score, project_id, project_name}"""
+        scope = cls._project_scope(project_id, project_ids)
+        scope_placeholders = ','.join('?' * len(scope))
         try:
             current_model = get_embedding_model()
             count_rows = db.execute_query(
-                'SELECT COUNT(*) FROM doc_chunks WHERE project_id = ? AND embedding IS NOT NULL AND model_name = ?',
-                (project_id, current_model)
+                f'SELECT COUNT(*) FROM doc_chunks WHERE project_id IN ({scope_placeholders}) AND embedding IS NOT NULL AND model_name = ?',
+                scope + [current_model]
             )
             if not count_rows or count_rows[0][0] == 0:
                 return []
@@ -666,10 +692,12 @@ class RagIndex:
                 return []
 
             stored = db.execute_query(
-                '''SELECT file_name, chunk_index, content, embedding, page_start, page_end
-                   FROM doc_chunks
-                   WHERE project_id = ? AND embedding IS NOT NULL AND model_name = ?''',
-                (project_id, current_model)
+                f'''SELECT dc.file_name, dc.chunk_index, dc.content, dc.embedding,
+                           dc.page_start, dc.page_end, dc.project_id, p.name AS project_name
+                    FROM doc_chunks dc
+                    LEFT JOIN projects p ON dc.project_id = p.id
+                    WHERE dc.project_id IN ({scope_placeholders}) AND dc.embedding IS NOT NULL AND dc.model_name = ?''',
+                scope + [current_model]
             )
             scored = []
             for row in stored:
@@ -683,6 +711,8 @@ class RagIndex:
                         'score': sim,
                         'page_start': row[4],
                         'page_end': row[5],
+                        'project_id': row[6],
+                        'project_name': row[7],
                     })
                 except Exception:
                     pass
@@ -694,12 +724,16 @@ class RagIndex:
             return []
 
     @classmethod
-    def search_doc_chunks_fallback(cls, project_id: int, query: str, limit: int = 5) -> list:
+    def search_doc_chunks_fallback(cls, project_id: int, query: str, limit: int = 5,
+                                   project_ids: list[int] | None = None) -> list:
         """Lexical fallback for document retrieval when embeddings are missing.
 
-        Returns list of dicts: {file_name, chunk_index, content, score}
+        GELIS32: `project_ids` extends the search to multiple projects.
+        Returns list of dicts: {file_name, chunk_index, content, score, project_id, project_name}
         """
         import re as _re
+        scope = cls._project_scope(project_id, project_ids)
+        scope_placeholders = ','.join('?' * len(scope))
 
         try:
             def _norm_text(value: str) -> str:
@@ -743,8 +777,12 @@ class RagIndex:
 
             # Prefer doc_chunks if present.
             rows = db.execute_query(
-                'SELECT file_name, chunk_index, content, page_start, page_end FROM doc_chunks WHERE project_id = ?',
-                (project_id,)
+                f'''SELECT dc.file_name, dc.chunk_index, dc.content, dc.page_start, dc.page_end,
+                           dc.project_id, p.name AS project_name
+                    FROM doc_chunks dc
+                    LEFT JOIN projects p ON dc.project_id = p.id
+                    WHERE dc.project_id IN ({scope_placeholders})''',
+                scope
             )
 
             scored = []
@@ -754,6 +792,8 @@ class RagIndex:
                 content = row[2] or ''
                 page_start = row[3]
                 page_end = row[4]
+                project_id_val = row[5]
+                project_name_val = row[6]
                 lc_content = _norm_text(content)
                 lc_file = _norm_text(file_name)
 
@@ -782,21 +822,26 @@ class RagIndex:
                         'score': round(score, 4),
                         'page_start': page_start,
                         'page_end': page_end,
+                        'project_id': project_id_val,
+                        'project_name': project_name_val,
                     })
 
             # If there are no chunks (legacy rows), fall back to project_documents.extracted_text.
             if not scored:
                 doc_rows = db.execute_query(
-                    '''SELECT file_name, extracted_text
-                       FROM project_documents
-                       WHERE project_id = ?
-                         AND extracted_text IS NOT NULL
-                         AND TRIM(extracted_text) <> ""''',
-                    (project_id,)
+                    f'''SELECT pd.file_name, pd.extracted_text, pd.project_id, p.name AS project_name
+                       FROM project_documents pd
+                       LEFT JOIN projects p ON pd.project_id = p.id
+                       WHERE pd.project_id IN ({scope_placeholders})
+                         AND pd.extracted_text IS NOT NULL
+                         AND TRIM(pd.extracted_text) <> ""''',
+                    scope
                 )
                 for row in doc_rows or []:
                     file_name = row[0] or ''
                     text = row[1] or ''
+                    project_id_val = row[2]
+                    project_name_val = row[3]
                     lc_text = _norm_text(text)
                     lc_file = _norm_text(file_name)
                     score = 0.0
@@ -823,6 +868,8 @@ class RagIndex:
                             'chunk_index': 0,
                             'content': text[:1600],
                             'score': round(score, 4),
+                            'project_id': project_id_val,
+                            'project_name': project_name_val,
                         })
 
             scored.sort(key=lambda x: x['score'], reverse=True)
@@ -832,9 +879,15 @@ class RagIndex:
             return []
 
     @staticmethod
-    def _like_fallback(project_id: int, query: str, limit: int) -> list:
-        """Original LIKE-based search as a safety net."""
+    def _like_fallback(project_id: int, query: str, limit: int,
+                       project_ids: list[int] | None = None) -> list:
+        """Original LIKE-based search as a safety net.
+
+        GELIS32: `project_ids` extends the search to multiple projects.
+        """
         import re as _re
+        scope = RagIndex._project_scope(project_id, project_ids)
+        scope_placeholders = ','.join('?' * len(scope))
         stop = {'bir', 'ile', 'için', 'olan', 'ne', 'bu', 'the', 'and', 'for',
                 'how', 'what', 'which', 'is', 'are', 'can', 'does', 'do',
                 'yapıyor', 'nedir', 'çalışıyor', 'nasıl', 'hangi'}
@@ -851,12 +904,14 @@ class RagIndex:
 
         if not tokens:
             rows = db.execute_query(
-                '''SELECT f.id, f.function_name, f.class_name, f.package_name,
-                          f.ai_summary, f.signature, sf.file_name
+                f'''SELECT f.id, f.function_name, f.class_name, f.package_name,
+                          f.ai_summary, f.signature, sf.file_name,
+                          f.project_id, p.name AS project_name
                    FROM functions f
                    LEFT JOIN source_files sf ON f.file_id = sf.id
-                   WHERE f.project_id = ? LIMIT ?''',
-                (project_id, limit)
+                   LEFT JOIN projects p ON f.project_id = p.id
+                   WHERE f.project_id IN ({scope_placeholders}) LIMIT ?''',
+                scope + [limit]
             )
             return [dict(r) for r in rows]
 
@@ -872,11 +927,119 @@ class RagIndex:
         where_sql = ' OR '.join(like_conditions)
         rows = db.execute_query(
             f'''SELECT f.id, f.function_name, f.class_name, f.package_name,
-                       f.ai_summary, f.signature, sf.file_name
+                       f.ai_summary, f.signature, sf.file_name,
+                       f.project_id, p.name AS project_name
                 FROM functions f
                 LEFT JOIN source_files sf ON f.file_id = sf.id
-                WHERE f.project_id = ? AND ({where_sql})
+                LEFT JOIN projects p ON f.project_id = p.id
+                WHERE f.project_id IN ({scope_placeholders}) AND ({where_sql})
                 ORDER BY f.function_name LIMIT ?''',
-            [project_id] + params + [limit]
+            scope + params + [limit]
         )
         return [dict(r) for r in rows]
+
+    @classmethod
+    def search_source_files(cls, project_id: int, query: str, limit: int = 10,
+                            project_ids: list[int] | None = None) -> list:
+        """GELIS32: Search raw source file contents across projects.
+
+        Finds symbols/classes that are not present in the `functions` table
+        (for example a class defined in another project, or a symbol that only
+        appears inside code). Returns file-level hits with a short snippet and
+        project labels.
+        """
+        import re as _re
+
+        scope = cls._project_scope(project_id, project_ids)
+        scope_placeholders = ','.join('?' * len(scope))
+        q = (query or '').strip()
+        if not q:
+            return []
+
+        raw_tokens = []
+        for word in q.split():
+            raw_tokens.extend(word.split('.'))
+        tokens = []
+        seen = set()
+        for t in raw_tokens:
+            tc = _re.sub(r'[^\w]', '', t)
+            if len(tc) >= 3 and tc.lower() not in seen:
+                tokens.append(tc)
+                seen.add(tc.lower())
+        if not tokens:
+            return []
+
+        like_conditions = []
+        params = []
+        for token in tokens[:6]:
+            like_conditions.append('LOWER(sf.content) LIKE ?')
+            params.append(f'%{token.lower()}%')
+        where_sql = ' OR '.join(like_conditions)
+
+        try:
+            rows = db.execute_query(
+                f'''SELECT sf.id, sf.file_name, sf.file_path, sf.content,
+                           sf.project_id, p.name AS project_name
+                    FROM source_files sf
+                    LEFT JOIN projects p ON sf.project_id = p.id
+                    WHERE sf.project_id IN ({scope_placeholders})
+                      AND sf.content IS NOT NULL
+                      AND ({where_sql})
+                    LIMIT ?''',
+                scope + params + [max(limit * 5, 50)]
+            )
+        except Exception as e:
+            logger.warning(f"Source file search error: {e}")
+            return []
+
+        results = []
+        for row in rows or []:
+            content = row[3] or ''
+            file_name = row[1] or ''
+            lc_content = content.lower()
+            lc_file = file_name.lower()
+            score = 0.0
+            for token in tokens:
+                tl = token.lower()
+                if tl in lc_file:
+                    score += 5.0
+                count = lc_content.count(tl)
+                if count:
+                    score += min(count, 5) * 1.0
+            if q.lower() in lc_content:
+                score += 10.0
+            if score <= 0:
+                continue
+
+            first = None
+            for token in tokens:
+                idx = lc_content.find(token.lower())
+                if idx != -1 and (first is None or idx < first):
+                    first = idx
+            snippet = ''
+            if first is not None:
+                start = max(0, first - 120)
+                end = min(len(content), first + 220)
+                snippet = content[start:end].strip()
+                if start > 0:
+                    snippet = '...' + snippet
+                if end < len(content):
+                    snippet = snippet + '...'
+
+            results.append({
+                'id': None,
+                'function_name': f'Dosya: {file_name}',
+                'class_name': None,
+                'package_name': None,
+                'ai_summary': snippet,
+                'signature': None,
+                'file_name': file_name,
+                'file_path': row[2],
+                'project_id': row[4],
+                'project_name': row[5],
+                'score': round(score, 4),
+                'result_type': 'source_file',
+            })
+
+        results.sort(key=lambda x: x['score'], reverse=True)
+        return results[:limit]

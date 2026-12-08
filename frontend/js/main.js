@@ -808,14 +808,16 @@ async function downloadChatMarkdown() {
     _downloadMarkdownFile(lines.join('\n'), `sohbet-${_slugify(currentProjectName)}-${stamp}.md`);
 }
 
-function _docSelectionKey(fileName, chunkIndex) {
-    return JSON.stringify([String(fileName || ''), Number(chunkIndex || 0)]);
+function _docSelectionKey(fileName, chunkIndex, projectId) {
+    return JSON.stringify([String(fileName || ''), Number(chunkIndex || 0), projectId == null ? null : Number(projectId)]);
 }
 
 function _docSelectionFromKey(key) {
     try {
-        const [fileName, chunkIndex] = JSON.parse(key);
-        return { file_name: String(fileName || ''), chunk_index: Number(chunkIndex || 0) };
+        const [fileName, chunkIndex, projectId] = JSON.parse(key);
+        const item = { file_name: String(fileName || ''), chunk_index: Number(chunkIndex || 0) };
+        if (projectId != null) item.project_id = Number(projectId);
+        return item;
     } catch {
         return null;
     }
@@ -1005,7 +1007,10 @@ function runRagSearch() {
     ragSelectedFunctionIds.clear();
     ragSelectedDocumentKeys.clear();
 
-    fetch(`${API_URL}/rag/project/${currentProjectId}/search?q=${encodeURIComponent(query)}`)
+    const crossProjectEl = document.getElementById('ragCrossProject');
+    const crossProject = !!(crossProjectEl && crossProjectEl.checked);
+    const crossParam = crossProject ? '&cross_project=1&include_source=1' : '';
+    fetch(`${API_URL}/rag/project/${currentProjectId}/search?q=${encodeURIComponent(query)}${crossParam}`)
         .then(res => res.json())
         .then(data => {
             if (!data.results) {
@@ -1045,7 +1050,7 @@ function selectAllRagResults() {
             ragSelectedFunctionIds.add(r.id);
         }
         if (r && isDoc) {
-            ragSelectedDocumentKeys.add(_docSelectionKey(r.file_name || '', r.doc_chunk_index || 0));
+            ragSelectedDocumentKeys.add(_docSelectionKey(r.file_name || '', r.doc_chunk_index || 0, r.project_id));
         }
     });
     renderRagSearchResults();
@@ -1060,8 +1065,8 @@ function toggleRagSelection(functionId) {
     renderRagSearchResults();
 }
 
-function toggleRagDocSelection(fileName, chunkIndex) {
-    const key = _docSelectionKey(fileName, chunkIndex);
+function toggleRagDocSelection(fileName, chunkIndex, projectId) {
+    const key = _docSelectionKey(fileName, chunkIndex, projectId);
     if (ragSelectedDocumentKeys.has(key)) {
         ragSelectedDocumentKeys.delete(key);
     } else {
@@ -1086,22 +1091,33 @@ function renderRagSearchResults() {
         '<div style="color:#c0392b; margin-bottom:8px; font-size:13px;">Bu arama için yeterli bağlam bulunamadı. Lütfen daha genel ya da farklı bir arama yapın.</div>' :
         '') +
         ragSearchResults.map(r => {
-            const isDoc = (r.result_type || 'function') === 'document';
+            const resultType = r.result_type || 'function';
+            const isDoc = resultType === 'document';
+            const isSource = resultType === 'source_file';
             const qualified = r.class_name ? `${r.class_name}.${r.function_name}` : r.function_name;
             const selected = !!r.id && ragSelectedFunctionIds.has(r.id);
-            const docSelected = isDoc && ragSelectedDocumentKeys.has(_docSelectionKey(r.file_name || '', r.doc_chunk_index || 0));
+            const docSelected = isDoc && ragSelectedDocumentKeys.has(_docSelectionKey(r.file_name || '', r.doc_chunk_index || 0, r.project_id));
             const score = r.score != null ? ` (score: ${Number(r.score).toFixed(3)})` : '';
-            const actionBtn = isDoc
-                ? `<button class="btn btn-sm" onclick='toggleRagDocSelection(${JSON.stringify(r.file_name || '')}, ${Number(r.doc_chunk_index || 0)})'>${docSelected ? '✓ Seçili Dok.' : 'Dokümanı Seç'}</button>`
-                : `<button class="btn btn-sm" onclick="toggleRagSelection(${r.id})">${selected ? '✓ Seçili' : 'Seç'}</button>`;
+            const projectLabel = r.project_name
+                ? `<span class="rag-project-badge" title="Proje">📁 ${r.project_name}</span>`
+                : '';
+            const typeLabel = isSource
+                ? '<span class="rag-type-badge">kaynak dosya</span>'
+                : (isDoc ? '<span class="rag-type-badge">doküman</span>' : '');
+            let actionBtn = '';
+            if (isDoc) {
+                actionBtn = `<button class="btn btn-sm" onclick='toggleRagDocSelection(${JSON.stringify(r.file_name || '')}, ${Number(r.doc_chunk_index || 0)}, ${r.project_id == null ? 'null' : Number(r.project_id)})'>${docSelected ? '✓ Seçili Dok.' : 'Dokümanı Seç'}</button>`;
+            } else if (!isSource && r.id) {
+                actionBtn = `<button class="btn btn-sm" onclick="toggleRagSelection(${r.id})">${selected ? '✓ Seçili' : 'Seç'}</button>`;
+            }
             return `
                 <div class="rag-result-item">
                     <div class="rag-result-meta">
-                        <div><strong>${qualified}</strong>${score}</div>
+                        <div><strong>${qualified}</strong>${score} ${projectLabel} ${typeLabel}</div>
                         ${actionBtn}
                     </div>
                     <p style="margin:4px 0 0 0;" title="${r.file_name || ''}">Dosya: ${r.file_name || 'bilinmiyor'}</p>
-                    ${r.ai_summary ? `<p style="margin:4px 0 0 0; color:#555;">Özet: ${r.ai_summary}</p>` : ''}
+                    ${r.ai_summary ? `<p style="margin:4px 0 0 0; color:#555;">${isSource ? 'Kod' : 'Özet'}: ${r.ai_summary}</p>` : ''}
                 </div>
             `;
         }).join('');
@@ -1262,6 +1278,10 @@ async function sendChatMessage() {
 
     try {
         const payload = { message: text, history: historySlice };
+        const crossProjectEl = document.getElementById('ragCrossProject');
+        if (crossProjectEl && crossProjectEl.checked) {
+            payload.cross_project = true;
+        }
         if (attachmentsForMessage.length > 0) {
             payload.attachments = attachmentsForMessage.map(a => a.id);
         }

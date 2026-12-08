@@ -8,7 +8,9 @@ import uuid
 from flask import Blueprint, request, jsonify, Response, stream_with_context
 from backend.database import db
 from backend.ai_client import LocalAIClient
-from backend.permission_manager import get_user_from_session, check_project_access
+from backend.permission_manager import (
+    get_user_from_session, check_project_access, get_user_projects,
+)
 from backend.logger import logger, log_audit
 from backend.rag_index import RagIndex
 from config.config import LLM_RATE_LIMIT_MAX_WAIT, UPLOAD_DIR, AI_DISABLE_THINKING
@@ -315,23 +317,36 @@ def _build_file_inventory(project_id: int, max_names: int = 40) -> str:
     return '\n'.join(lines)
 
 
+def _search_functions(project_id: int, query: str, limit: int = 15,
+                      project_ids: list[int] | None = None) -> list:
+    """DZT-9 / GELIS32: function search used by the chat autocomplete.
+
+    Delegates to the hybrid RAG search. `project_ids` enables cross-project
+    search (already permission-filtered by the caller).
+    """
+    return RagIndex.search(project_id, query, limit=limit, project_ids=project_ids)
+
+
 def _build_context(
     project_id: int,
     project_name: str,
     query: str,
     function_ids: list[int] | None = None,
     selected_docs: list[dict] | None = None,
+    project_ids: list[int] | None = None,
 ) -> tuple[str, str, list]:
     """Return (system_prompt, context_block, refs) for the LLM.
     Uses RagIndex for hybrid embedding + FTS5 + LIKE search.
     Also searches doc_chunks (GELIS8) for relevant document passages.
 
     If `function_ids` is provided, those functions are used as the primary context.
+    GELIS32: `project_ids` extends function/document search to other projects.
     """
     if function_ids:
-        funcs = RagIndex.search(project_id, query, limit=len(function_ids) or 10, function_ids=function_ids)
+        funcs = RagIndex.search(project_id, query, limit=len(function_ids) or 10,
+                                function_ids=function_ids, project_ids=project_ids)
     else:
-        funcs = RagIndex.search(project_id, query)
+        funcs = RagIndex.search(project_id, query, project_ids=project_ids)
 
     context_lines = []
     refs = []  # For the frontend to render as links
@@ -344,12 +359,21 @@ def _build_context(
         summary = f.get('ai_summary') or ''
         file_name = f.get('file_name') or ''
         sig = f.get('signature') or ''
+        project_label = ''
+        if f.get('project_name') and f.get('project_id') != project_id:
+            project_label = f" [proje: {f['project_name']}]"
         context_lines.append(
-            f"- **{qualified}** (`{file_name}`)"
+            f"- **{qualified}** (`{file_name}`){project_label}"
             + (f"\n  İmza: `{sig}`" if sig else '')
             + (f"\n  Özet: {summary}" if summary else '')
         )
-        refs.append({'id': f.get('id'), 'name': qualified, 'file': file_name})
+        refs.append({
+            'id': f.get('id'),
+            'name': qualified,
+            'file': file_name,
+            'project_id': f.get('project_id'),
+            'project_name': f.get('project_name'),
+        })
 
     # GELIS30: attach source file size so the Markdown export can decide whether
     # to list individual functions or only the file name (very large files).
@@ -374,18 +398,21 @@ def _build_context(
     # Search doc_chunks for relevant document passages (GELIS8).
     # First try embedding-based retrieval, then fall back to lexical retrieval
     # when embeddings are not ready or confidence is low.
-    doc_hits = RagIndex.search_doc_chunks(project_id, query, limit=5)
+    doc_hits = RagIndex.search_doc_chunks(project_id, query, limit=5, project_ids=project_ids)
     doc_block = ''
     doc_parts = []
     doc_refs = []
     doc_ref_seen = set()
 
-    def _add_doc_ref(file_name: str, chunk_index: int, content: str):
-        key = (file_name or '', int(chunk_index or 0))
-        if not key[0] or key in doc_ref_seen:
+    def _add_doc_ref(file_name: str, chunk_index: int, content: str,
+                     doc_project_id: int | None = None,
+                     doc_project_name: str | None = None):
+        doc_pid = doc_project_id if doc_project_id is not None else project_id
+        key = (doc_pid, file_name or '', int(chunk_index or 0))
+        if not key[1] or key in doc_ref_seen:
             return
         doc_ref_seen.add(key)
-        
+
         # GELIS20: Query doc_chunks table to find page_start/page_end of this chunk
         page_start = None
         try:
@@ -394,22 +421,24 @@ def _build_context(
                    FROM doc_chunks
                    WHERE project_id = ? AND file_name = ? AND chunk_index = ?
                    LIMIT 1''',
-                (project_id, key[0], key[1])
+                (doc_pid, key[1], key[2])
             )
             if chunk_rows and chunk_rows[0][0] is not None:
                 page_start = int(chunk_rows[0][0])
         except Exception:
             pass
 
-        location = _locate_doc_reference(project_id, key[0], key[1], content or '')
+        location = _locate_doc_reference(doc_pid, key[1], key[2], content or '')
         doc_refs.append({
             'type': 'document',
             'id': None,
-            'name': key[0],
-            'file': key[0],
-            'chunk_index': key[1],
+            'name': key[1],
+            'file': key[1],
+            'chunk_index': key[2],
             'location': location,
             'page_start': page_start,
+            'project_id': doc_pid,
+            'project_name': doc_project_name,
         })
 
     # If user explicitly selected documents/chunks from RAG results, prioritize them.
@@ -420,17 +449,21 @@ def _build_context(
             chunk_index = int(item.get('chunk_index', 0) or 0)
             if not file_name:
                 continue
+            # GELIS32: selected documents may come from another project.
+            doc_pid = item.get('project_id')
+            doc_pid = int(doc_pid) if doc_pid is not None else project_id
+            doc_pname = item.get('project_name')
             rows = db.execute_query(
                 '''SELECT file_name, chunk_index, content
                    FROM doc_chunks
                    WHERE project_id = ? AND file_name = ? AND chunk_index = ?
                    LIMIT 1''',
-                (project_id, file_name, chunk_index)
+                (doc_pid, file_name, chunk_index)
             )
             if rows:
                 r = rows[0]
                 selected_doc_parts.append(f"[{r[0]}#{r[1]}]\n{r[2]}")
-                _add_doc_ref(r[0], r[1], r[2])
+                _add_doc_ref(r[0], r[1], r[2], doc_pid, doc_pname)
                 continue
 
             # Fallback: if chunk not found, use project_documents extracted_text.
@@ -439,14 +472,14 @@ def _build_context(
                    FROM project_documents
                    WHERE project_id = ? AND file_name = ?
                    LIMIT 1''',
-                (project_id, file_name)
+                (doc_pid, file_name)
             )
             if doc_rows:
                 dr = doc_rows[0]
                 excerpt = (dr[1] or '')[:1400]
                 if excerpt:
                     selected_doc_parts.append(f"[{dr[0]}#0]\n{excerpt}")
-                    _add_doc_ref(dr[0], 0, excerpt)
+                    _add_doc_ref(dr[0], 0, excerpt, doc_pid, doc_pname)
         except Exception:
             continue
 
@@ -459,13 +492,23 @@ def _build_context(
                 formatted = f"[{hit['file_name']}#{hit['chunk_index']}]\n{hit['content']}"
                 if formatted not in doc_parts:
                     doc_parts.append(formatted)
-                    _add_doc_ref(hit.get('file_name') or '', hit.get('chunk_index') or 0, hit.get('content') or '')
+                    _add_doc_ref(
+                        hit.get('file_name') or '', hit.get('chunk_index') or 0,
+                        hit.get('content') or '',
+                        hit.get('project_id'), hit.get('project_name'),
+                    )
 
     if not doc_parts:
-        fallback_hits = RagIndex.search_doc_chunks_fallback(project_id, query, limit=3)
+        fallback_hits = RagIndex.search_doc_chunks_fallback(
+            project_id, query, limit=3, project_ids=project_ids
+        )
         for hit in fallback_hits:
             doc_parts.append(f"[{hit['file_name']}#{hit['chunk_index']}]\n{hit['content']}")
-            _add_doc_ref(hit.get('file_name') or '', hit.get('chunk_index') or 0, hit.get('content') or '')
+            _add_doc_ref(
+                hit.get('file_name') or '', hit.get('chunk_index') or 0,
+                hit.get('content') or '',
+                hit.get('project_id'), hit.get('project_name'),
+            )
 
     if doc_parts:
         doc_block = '\n\n'.join(doc_parts[:3])
@@ -512,6 +555,7 @@ def chat_with_project(project_id):
     context_function_ids = data.get('context_function_ids') or None
     context_documents = data.get('context_documents') or None
     attachment_ids = data.get('attachments') or []
+    cross_project = bool(data.get('cross_project'))
     max_tokens = data.get('max_tokens') or None
     if max_tokens:
         try:
@@ -528,12 +572,20 @@ def chat_with_project(project_id):
         return jsonify({'error': 'Proje bulunamadı'}), 404
     project_name = dict(proj_rows[0])['name']
 
+    # GELIS32: cross-project context over the projects the user can read.
+    project_ids = None
+    if cross_project and user:
+        project_ids = [p['id'] for p in get_user_projects(user['id'])]
+        if project_id not in project_ids:
+            project_ids.append(project_id)
+
     system_prompt, _, refs = _build_context(
         project_id,
         project_name,
         user_message,
         function_ids=context_function_ids,
         selected_docs=context_documents,
+        project_ids=project_ids,
     )
 
     # GELIS29: inject chat-scoped attachments (not part of the project index).
@@ -701,13 +753,31 @@ def search_functions(project_id):
     query = request.args.get('q', '').strip()
     if not query:
         return jsonify([]), 200
-    funcs = _search_functions(project_id, query, limit=15)
+
+    # GELIS32: optional cross-project search.
+    cross_project = request.args.get('cross_project', '').lower() in ('1', 'true', 'yes', 'on')
+    project_ids = None
+    if cross_project:
+        user = get_user_from_session()
+        if user:
+            project_ids = [p['id'] for p in get_user_projects(user['id'])]
+        if not project_ids:
+            project_ids = [project_id]
+        elif project_id not in project_ids:
+            project_ids.append(project_id)
+
+    funcs = _search_functions(project_id, query, limit=15, project_ids=project_ids)
     result = []
     for f in funcs:
         qualified = f['function_name']
         if f.get('class_name'):
             qualified = f"{f['class_name']}.{qualified}"
-        result.append({'name': qualified, 'file': f.get('file_name', '')})
+        result.append({
+            'name': qualified,
+            'file': f.get('file_name', ''),
+            'project_id': f.get('project_id'),
+            'project_name': f.get('project_name'),
+        })
     return jsonify(result), 200
 
 
