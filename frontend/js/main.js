@@ -1,6 +1,7 @@
 // API URL: Use current hostname/port dynamically, but override /api path on root
 const API_URL = `${window.location.protocol}//${window.location.host}/api`;
 let currentProjectId = null;
+let allProjects = [];
 let currentProjectName = '';
 let currentUser = null;
 let cy = null;
@@ -126,86 +127,109 @@ async function loadProjects() {
             throw new Error(projects.error || 'Beklenmeyen proje listesi yanıtı');
         }
 
-        const projectsList = document.getElementById('projectsList');
-        projectsList.innerHTML = '';
-
-        if (projects.length === 0) {
-            projectsList.innerHTML = '<p>Henüz proje yok. Yeni bir proje yükleyin.</p>';
-            return;
-        }
-
-        projects.forEach(project => {
-            const card = document.createElement('div');
-            card.className = 'project-card';
-            card.onclick = () => viewProject(project.id);
-
-            let actionButtons = `<button onclick="event.stopPropagation(); viewProject(${project.id})" class="btn btn-primary">Aç</button>`;
-
-            // Restrict Delete & Reanalyze to admin and project owners
-            const canManage = currentUser && (currentUser.role === 'admin' || project.admin_id === currentUser.id);
-
-            actionButtons += `<button onclick="event.stopPropagation(); exportProjectWeb(${project.id})" class="btn btn-secondary">📤 Dışa Aktar</button>`;
-
-            if (canManage) {
-                actionButtons += `
-                    <button onclick="event.stopPropagation(); reanalyzeProject(${project.id})" class="btn btn-secondary">🔄 Tekrar Analiz Et</button>
-                    <button onclick="event.stopPropagation(); deleteProject(${project.id})" class="btn btn-secondary">Sil</button>
-                `;
-            }
-
-            const totalFuncs = project.total_functions || 0;
-            const aiCount = project.ai_summary_count || 0;
-            const embCount = project.rag_embedding_indexed || 0;
-            const ftsCount = project.rag_fts_indexed || 0;
-            const ragStatus = project.rag_status || '';
-
-            // GELIS33: her oran icin ayri renk (kirmizi -> turuncu -> sari -> yesil)
-            const pct = (value) => totalFuncs > 0 ? Math.min(100, Math.round((value / totalFuncs) * 100)) : 0;
-            const aiPct = project.ai_summary_pct != null ? Number(project.ai_summary_pct) : pct(aiCount);
-            const ragPct = pct(ftsCount);
-            const embPct = pct(embCount);
-            const rateColor = (p) => {
-                if (p >= 90) return '#27ae60';
-                if (p >= 67) return '#f1c40f';
-                if (p >= 34) return '#e67e22';
-                if (p > 0) return '#e74c3c';
-                return '#bdc3c7';
-            };
-            const metricRow = (label, value, color) => `
-                <div class="project-metric">
-                    <span class="project-metric-label">${label}</span>
-                    <div class="project-metric-bar">
-                        <div class="project-metric-fill" style="width:${value}%; background:${color};"></div>
-                    </div>
-                    <span class="project-metric-pct" style="color:${color};">${value}%</span>
-                </div>`;
-
-            card.innerHTML = `
-                <div class="project-card-accent" style="background:linear-gradient(90deg, ${rateColor(aiPct)} 0 33.33%, ${rateColor(ragPct)} 33.33% 66.66%, ${rateColor(embPct)} 66.66% 100%);"></div>
-                <h3>${project.name}</h3>
-                <p>${project.description || 'Açıklama yok'}</p>
-                <div class="project-metrics">
-                    ${metricRow('AI', aiPct, rateColor(aiPct))}
-                    ${metricRow('RAG', ragPct, rateColor(ragPct))}
-                    ${metricRow('Emb', embPct, rateColor(embPct))}
-                </div>
-                <p style="font-size:12px; color:#4a4a4a; margin:6px 0 4px 0;">
-                    <strong>RAG:</strong> FTS ${ftsCount}/${totalFuncs} | Emb ${embCount}/${totalFuncs} ${ragStatus ? `(${ragStatus})` : ''}<br>
-                    <strong>AI:</strong> ${aiCount}/${totalFuncs} (${aiPct}%)
-                </p>
-                <small>Yüklenme: ${new Date(project.upload_date).toLocaleDateString('tr-TR')}</small>
-                <div class="project-card-actions">
-                    ${actionButtons}
-                </div>
-            `;
-            projectsList.appendChild(card);
-        });
+        allProjects = projects;
+        renderProjects();
     } catch (error) {
         if (String(error).toLowerCase().includes('unauthorized')) {
             return;
         }
         showError('Projeler Yükleme Hatası', 'Projeler yüklenirken hata oluştu: ' + error);
     }
+}
+
+function filterProjects() {
+    renderProjects();
+}
+
+function renderProjects() {
+    const projectsList = document.getElementById('projectsList');
+    if (!projectsList) return;
+    projectsList.innerHTML = '';
+
+    if (!allProjects.length) {
+        projectsList.innerHTML = '<p>Henüz proje yok. Yeni bir proje yükleyin.</p>';
+        return;
+    }
+
+    const searchEl = document.getElementById('projectSearchInput');
+    const term = (searchEl ? searchEl.value : '').trim().toLowerCase();
+    const projects = term
+        ? allProjects.filter(p =>
+            String(p.name || '').toLowerCase().includes(term) ||
+            String(p.description || '').toLowerCase().includes(term))
+        : allProjects;
+
+    if (!projects.length) {
+        projectsList.innerHTML = `<p>“${term}” ile eşleşen proje bulunamadı.</p>`;
+        return;
+    }
+
+    projects.forEach(project => {
+        const card = document.createElement('div');
+        card.className = 'project-card';
+        card.onclick = () => viewProject(project.id);
+
+        let actionButtons = `<button onclick="event.stopPropagation(); viewProject(${project.id})" class="btn btn-primary">Aç</button>`;
+
+        // Restrict Delete & Reanalyze to admin and project owners
+        const canManage = currentUser && (currentUser.role === 'admin' || project.admin_id === currentUser.id);
+
+        actionButtons += `<button onclick="event.stopPropagation(); exportProjectWeb(${project.id})" class="btn btn-secondary">📤 Dışa Aktar</button>`;
+
+        if (canManage) {
+            actionButtons += `
+                <button onclick="event.stopPropagation(); reanalyzeProject(${project.id})" class="btn btn-secondary">🔄 Tekrar Analiz Et</button>
+                <button onclick="event.stopPropagation(); deleteProject(${project.id})" class="btn btn-secondary">Sil</button>
+            `;
+        }
+
+        const totalFuncs = project.total_functions || 0;
+        const aiCount = project.ai_summary_count || 0;
+        const embCount = project.rag_embedding_indexed || 0;
+        const ftsCount = project.rag_fts_indexed || 0;
+        const ragStatus = project.rag_status || '';
+
+        // GELIS33: her oran icin ayri renk (kirmizi -> turuncu -> sari -> yesil)
+        const pct = (value) => totalFuncs > 0 ? Math.min(100, Math.round((value / totalFuncs) * 100)) : 0;
+        const aiPct = project.ai_summary_pct != null ? Number(project.ai_summary_pct) : pct(aiCount);
+        const ragPct = pct(ftsCount);
+        const embPct = pct(embCount);
+        const rateColor = (p) => {
+            if (p >= 90) return '#27ae60';
+            if (p >= 67) return '#f1c40f';
+            if (p >= 34) return '#e67e22';
+            if (p > 0) return '#e74c3c';
+            return '#bdc3c7';
+        };
+        const metricRow = (label, value, color) => `
+            <div class="project-metric">
+                <span class="project-metric-label">${label}</span>
+                <div class="project-metric-bar">
+                    <div class="project-metric-fill" style="width:${value}%; background:${color};"></div>
+                </div>
+                <span class="project-metric-pct" style="color:${color};">${value}%</span>
+            </div>`;
+
+        card.innerHTML = `
+            <div class="project-card-accent" style="background:linear-gradient(90deg, ${rateColor(aiPct)} 0 33.33%, ${rateColor(ragPct)} 33.33% 66.66%, ${rateColor(embPct)} 66.66% 100%);"></div>
+            <h3>${project.name}</h3>
+            <p>${project.description || 'Açıklama yok'}</p>
+            <div class="project-metrics">
+                ${metricRow('AI', aiPct, rateColor(aiPct))}
+                ${metricRow('RAG', ragPct, rateColor(ragPct))}
+                ${metricRow('Emb', embPct, rateColor(embPct))}
+            </div>
+            <p style="font-size:12px; color:#4a4a4a; margin:6px 0 4px 0;">
+                <strong>RAG:</strong> FTS ${ftsCount}/${totalFuncs} | Emb ${embCount}/${totalFuncs} ${ragStatus ? `(${ragStatus})` : ''}<br>
+                <strong>AI:</strong> ${aiCount}/${totalFuncs} (${aiPct}%)
+            </p>
+            <small>Yüklenme: ${new Date(project.upload_date).toLocaleDateString('tr-TR')}</small>
+            <div class="project-card-actions">
+                ${actionButtons}
+            </div>
+        `;
+        projectsList.appendChild(card);
+    });
 }
 
 async function viewProject(projectId) {
