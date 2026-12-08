@@ -66,6 +66,15 @@ class TestParseImports(unittest.TestCase):
         self.assertEqual(index.symbols, {})
         self.assertEqual(index.modules, {})
 
+    def test_short_language_codes_are_normalized(self):
+        # DB'de dil 'py' olarak saklanır; çözümleyici 'python' bekler.
+        index = parse_imports("import os\nfrom requests import get\n", "py")
+        self.assertEqual(index.modules.get("os"), "os")
+        self.assertIn("get", index.symbols)
+
+        js_index = parse_imports("import axios from 'axios';\n", "js")
+        self.assertIn("axios", js_index.symbols)
+
 
 class TestResolveExternalCall(unittest.TestCase):
     def test_cross_project_match(self):
@@ -164,6 +173,28 @@ class TestResolveExternalCall(unittest.TestCase):
         self.assertEqual(descriptor["external_kind"], "source")
         self.assertEqual(descriptor["function_name"], "dumps")
         self.assertEqual(descriptor["package_name"], "json")
+
+    def test_python_dotted_receiver_resolution(self):
+        # os.path.join(...) → alıcı 'os.path', modül 'os'
+        index = ImportIndex(modules={"os": "os"})
+        descriptor = resolve_external_call(
+            1, "py", index, "os.path", "join", None, FakeDB()
+        )
+        self.assertIsNotNone(descriptor)
+        self.assertEqual(descriptor["external_kind"], "source")
+        self.assertEqual(descriptor["function_name"], "join")
+        self.assertEqual(descriptor["package_name"], "os.path")
+
+    def test_python_reexport_following(self):
+        # requests.get, requests/__init__.py'den requests.api.get'e re-export edilir.
+        index = ImportIndex(modules={"requests": "requests"})
+        descriptor = resolve_external_call(
+            1, "py", index, "requests", "get", None, FakeDB()
+        )
+        self.assertIsNotNone(descriptor)
+        self.assertEqual(descriptor["external_kind"], "source")
+        self.assertEqual(descriptor["package_name"], "requests.api")
+        self.assertIn("get", descriptor["signature"])
 
     def test_java_stub_helper(self):
         stub = _java_stub(ImportRef("java.util.List", "List", "java"), "add")

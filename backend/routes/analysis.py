@@ -22,7 +22,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 CALL_NAME_PATTERN = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(')
-QUALIFIED_CALL_PATTERN = re.compile(r'(\w+)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(')  # receiver.method()
+QUALIFIED_CALL_PATTERN = re.compile(r'([A-Za-z_][\w.]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(')  # receiver.method() (noktalı alıcı dahil)
 PY_IMPORT_PATTERN = re.compile(r'^\s*(?:from\s+[\w\.]+\s+import\s+([\w\s,\*]+)|import\s+([\w\.,\s]+))', re.MULTILINE)
 JS_IMPORT_PATTERN = re.compile(r'^\s*import\s+(?:([\w\{\}\s,\*]+)\s+from\s+)?[\"\'][^\"\']+[\"\']', re.MULTILINE)
 JAVA_IMPORT_PATTERN = re.compile(r'^\s*import\s+(?:static\s+)?([\w\.\*]+)\s*;', re.MULTILINE)
@@ -289,6 +289,11 @@ def _external_file_id(project_id, descriptor, file_cache):
     )
     if row:
         file_id = row[0]['id']
+        # Eski/yanlış kayıtları harici olarak işaretle (yeniden analizde atlanır).
+        db.execute_update(
+            'UPDATE source_files SET is_external = 1 WHERE id = ? AND COALESCE(is_external, 0) = 0',
+            (file_id,),
+        )
     else:
         file_id = db.execute_insert(
             '''INSERT INTO source_files
@@ -497,9 +502,11 @@ def analyze_project(project_id):
         db.execute_update('DELETE FROM entry_points WHERE project_id = ?', (project_id,))
         db.execute_update('DELETE FROM functions WHERE project_id = ?', (project_id,))
         
-        # Get all files in project
+        # Get all files in project (GELIS29: harici sentetik dosyalar yeniden analiz edilmez)
         rows = db.execute_query(
-            'SELECT id, content, language, file_name, file_path FROM source_files WHERE project_id = ?',
+            '''SELECT id, content, language, file_name, file_path
+               FROM source_files
+               WHERE project_id = ? AND COALESCE(is_external, 0) = 0''',
             (project_id,)
         )
         

@@ -28,6 +28,27 @@ MAX_SOURCE_SNIPPET_LINES = 80
 
 _SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.venv', 'venv', 'target', 'build', 'dist'}
 
+# DB'de dil kısa kodlarıyla saklanır ('py', 'js', 'ts', ...); çözümleyici
+# tam adları bekler. Bu eşleme iki tarafı uyumlu tutar.
+_LANGUAGE_ALIASES = {
+    'py': 'python',
+    'python3': 'python',
+    'js': 'javascript',
+    'jsx': 'javascript',
+    'mjs': 'javascript',
+    'cjs': 'javascript',
+    'ts': 'typescript',
+    'tsx': 'typescript',
+    'kt': 'kotlin',
+    'kts': 'kotlin',
+}
+
+
+def _normalize_language(language: Optional[str]) -> str:
+    """Dil kodunu çözümleyicinin beklediği tam ada çevir."""
+    lang = (language or '').strip().lower()
+    return _LANGUAGE_ALIASES.get(lang, lang)
+
 
 @dataclass
 class ImportRef:
@@ -48,7 +69,7 @@ class ImportIndex:
 
 def parse_imports(content: str, language: str) -> ImportIndex:
     """Dosya içeriğinden import haritasını çıkar."""
-    lang = (language or '').lower()
+    lang = _normalize_language(language)
     if lang == 'python':
         return _parse_python_imports(content)
     if lang in ('javascript', 'typescript', 'jsx', 'tsx'):
@@ -190,7 +211,7 @@ def resolve_external_call(
 
     # 2) Dosya sistemi
     if descriptor is None:
-        lang = (language or '').lower()
+        lang = _normalize_language(language)
         if lang == 'python':
             descriptor = _resolve_python_source(ref, name, project_root)
         elif project_root and lang in ('javascript', 'typescript', 'jsx', 'tsx'):
@@ -199,7 +220,7 @@ def resolve_external_call(
             descriptor = _resolve_java_source(ref, name, project_root, cache)
 
     # 3) Java stub (kaynak yoksa)
-    if descriptor is None and (language or '').lower() in ('java', 'kotlin', 'groovy'):
+    if descriptor is None and _normalize_language(language) in ('java', 'kotlin', 'groovy'):
         descriptor = _java_stub(ref, name)
 
     cache[cache_key] = descriptor
@@ -213,6 +234,14 @@ def _resolve_ref(import_index: ImportIndex, receiver: Optional[str], name: str) 
         if receiver in import_index.symbols:
             base = import_index.symbols[receiver]
             return ImportRef(base.module, name, base.kind)
+        # Noktalı alıcı: os.path.join(...) → os modülü + path alt modülü
+        if '.' in receiver:
+            head, rest = receiver.split('.', 1)
+            if head in import_index.modules:
+                return ImportRef(f"{import_index.modules[head]}.{rest}", name, 'module')
+            if head in import_index.symbols:
+                base = import_index.symbols[head]
+                return ImportRef(f"{base.module}.{rest}", name, base.kind)
         return None
     return import_index.symbols.get(name)
 
@@ -275,17 +304,48 @@ def _descriptor_from_project(row: dict, name: str) -> dict:
     }
 
 
-def _resolve_python_source(ref: ImportRef, name: str, project_root: str) -> Optional[dict]:
-    module = ref.module
-    if not module:
-        return None
+def _python_module_file(module: str) -> Optional[str]:
+    """Modülün gerçek .py dosyasını bul (frozen/builtin için import fallback)."""
     try:
         spec = importlib.util.find_spec(module)
     except (ImportError, ModuleNotFoundError, ValueError):
+        spec = None
+    origin = getattr(spec, 'origin', None) if spec else None
+    if origin and origin.endswith('.py'):
+        return origin
+    # 'os.path' gibi frozen alias'lar veya namespace paketleri: import edip
+    # gerçek dosya yolunu al. Yalnızca kaynak çözümü için, hata toleranslı.
+    try:
+        mod = importlib.import_module(module)
+    except Exception:
         return None
-    if not spec or not spec.origin or not spec.origin.endswith('.py'):
+    path = getattr(mod, '__file__', None)
+    if path and path.endswith('.py'):
+        return path
+    return None
+
+
+def _relative_import_base(module: str, path: str, level: int) -> str:
+    """`from ..x import y` için taban modül adını hesapla."""
+    parts = module.split('.')
+    if os.path.basename(path) != '__init__.py':
+        parts = parts[:-1]
+    if level > 1:
+        drop = level - 1
+        parts = parts[:-drop] if drop <= len(parts) else []
+    return '.'.join(parts)
+
+
+def _find_python_symbol(module: str, class_symbol: Optional[str], name: str, depth: int = 0):
+    """Modülde sembolü bul; yoksa modülün import'larını takip et.
+
+    Dönen: (node, content, path, module) veya None.
+    """
+    if depth > 3 or not module:
         return None
-    path = spec.origin
+    path = _python_module_file(module)
+    if not path:
+        return None
     try:
         if os.path.getsize(path) > MAX_EXTERNAL_FILE_BYTES:
             return None
@@ -293,15 +353,57 @@ def _resolve_python_source(ref: ImportRef, name: str, project_root: str) -> Opti
             content = fh.read()
     except OSError:
         return None
-
     try:
         tree = ast.parse(content)
     except SyntaxError:
         return None
 
-    node = _find_python_node(tree, ref.symbol, name)
-    if node is None:
+    node = _find_python_node(tree, class_symbol, name)
+    if node is not None:
+        return node, content, path, module
+
+    # Sembol bu dosyada tanımlı değil: re-export zincirini takip et.
+    target = class_symbol if class_symbol and class_symbol != name else name
+    for item in ast.walk(tree):
+        if isinstance(item, ast.ImportFrom):
+            if item.level:
+                base = _relative_import_base(module, path, item.level)
+            else:
+                base = item.module or ''
+            source_module = f"{base}.{item.module}" if (base and item.module) else (item.module or base)
+            for alias in item.names:
+                local = alias.asname or alias.name
+                if local != target:
+                    continue
+                # 1) Sembol kaynak modülde tanımlı olabilir.
+                found = _find_python_symbol(source_module, alias.name, name, depth + 1)
+                if found:
+                    return found
+                # 2) Alias bir alt modül olabilir (from . import sessions).
+                submodule = f"{source_module}.{alias.name}" if source_module else alias.name
+                found = _find_python_symbol(submodule, None, name, depth + 1)
+                if found:
+                    return found
+        elif isinstance(item, ast.Import):
+            for alias in item.names:
+                local = alias.asname or alias.name.split('.')[0]
+                if local != target:
+                    continue
+                found = _find_python_symbol(alias.name, None, name, depth + 1)
+                if found:
+                    return found
+    return None
+
+
+def _resolve_python_source(ref: ImportRef, name: str, project_root: str) -> Optional[dict]:
+    module = ref.module
+    if not module:
         return None
+
+    found = _find_python_symbol(module, ref.symbol, name)
+    if not found:
+        return None
+    node, content, path, resolved_module = found
 
     snippet = ast.get_source_segment(content, node) or ''
     lines = snippet.split('\n')
@@ -313,7 +415,7 @@ def _resolve_python_source(ref: ImportRef, name: str, project_root: str) -> Opti
     return {
         'function_name': name,
         'class_name': class_name,
-        'package_name': module,
+        'package_name': resolved_module,
         'signature': f"{qualified}({', '.join(args)})",
         'function_type': 'external',
         'parameters': args,
@@ -321,10 +423,10 @@ def _resolve_python_source(ref: ImportRef, name: str, project_root: str) -> Opti
         'start_line': 1,
         'end_line': max(1, len(snippet.split('\n'))),
         'content': snippet,
-        'file_path': f"external://python/{module}/{qualified}",
+        'file_path': f"external://python/{resolved_module}/{qualified}",
         'file_name': os.path.basename(path),
         'language': 'python',
-        'external_source': module,
+        'external_source': resolved_module,
         'external_kind': 'source',
         'ai_summary': None,
         'summary_pending': 1,
