@@ -29,6 +29,7 @@ Tüm yapılandırma **proje kökündeki `.env`** dosyasından okunur (`python-do
 | `AI_SUMMARY_WORKERS` | `3` | Toplu özetlemede paralel thread sayısı (min 1) |
 | `AI_SUMMARY_MAX_TOKENS` | `2048` | Özet yanıtı için token limiti (min 256); `ai_settings.summary_max_tokens` ile ezilebilir |
 | `AI_API_KEY` | *(boş)* | OpenAI-compatible sunucu API anahtarı. Doluysa tüm AI isteklerine `Authorization: Bearer <key>` eklenir |
+| `AI_DISABLE_THINKING` | `true` | DZT-15: Modelin düşünme (think/reasoning) üretimini provider parametreleriyle kapatır. llama.cpp/LM Studio/vLLM için `chat_template_kwargs.enable_thinking=false`, OpenAI için `reasoning_effort=minimal` gönderilir; sunucu alanı reddederse istek alan olmadan tekrar denenir. `false` yapılırsa model düşünür, çıktı temizliği yine uygulanır |
 
 ### Embedding (RAG) — sohbetten bağımsızlandırılabilir (GELIS23)
 

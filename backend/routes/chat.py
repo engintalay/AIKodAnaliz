@@ -11,7 +11,7 @@ from backend.ai_client import LocalAIClient
 from backend.permission_manager import get_user_from_session, check_project_access
 from backend.logger import logger, log_audit
 from backend.rag_index import RagIndex
-from config.config import LLM_RATE_LIMIT_MAX_WAIT, UPLOAD_DIR
+from config.config import LLM_RATE_LIMIT_MAX_WAIT, UPLOAD_DIR, AI_DISABLE_THINKING
 
 bp = Blueprint('chat', __name__, url_prefix='/api/chat')
 
@@ -652,7 +652,12 @@ def chat_with_project(project_id):
                 out = _re.sub(r'<\|[^>]+\|>', '', out)
                 return out
 
-            for chunk in client.chat_stream(messages, system_prompt=system_prompt, max_tokens=max_tokens):
+            for chunk in client.chat_stream(
+                messages,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                disable_thinking=AI_DISABLE_THINKING,
+            ):
                 cleaned_chunk = _strip_think_blocks(chunk)
                 cleaned_chunk = _strip_reasoning_channel(cleaned_chunk)
                 if cleaned_chunk:

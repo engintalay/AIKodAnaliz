@@ -254,6 +254,23 @@ class LMStudioClient:
             content = message.get('reasoning_content') or message.get('reasoning') or ''
         return str(content).strip()
 
+    def _thinking_disabled_fields(self) -> dict:
+        """Provider'a uygun "düşünmeyi kapat" parametrelerini döndür.
+
+        - llama.cpp / LM Studio / vLLM: Jinja şablonuna geçirilen
+          ``chat_template_kwargs.enable_thinking = False`` (Qwen3 vb.)
+        - OpenAI: reasoning modelleri için ``reasoning_effort = "minimal"``
+        """
+        provider = (self.provider or '').lower()
+        if provider == 'openai':
+            return {'reasoning_effort': 'minimal'}
+        return {'chat_template_kwargs': {'enable_thinking': False}}
+
+    @staticmethod
+    def _drop_thinking_fields(payload: dict) -> None:
+        payload.pop('chat_template_kwargs', None)
+        payload.pop('reasoning_effort', None)
+
     def _build_chat_payload(self, prompt, temperature, top_p, max_tokens, disable_thinking=False):
         payload = {
             "model": self.model,
@@ -276,7 +293,7 @@ class LMStudioClient:
         if disable_thinking:
             # Qwen3 ve benzeri reasoning modellerinde düşünme bloğunu kapatır;
             # aksi halde token bütçesi düşünmeye gidip içerik boş kalabiliyor.
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            payload.update(self._thinking_disabled_fields())
         return payload
 
     def _post_chat_with_model_fallback(self, prompt, temperature, top_p, max_tokens,
@@ -326,7 +343,10 @@ class LMStudioClient:
         if response.status_code not in (400, 422):
             return False
         body = (getattr(response, 'text', '') or '').lower()
-        return 'chat_template_kwargs' in body or 'enable_thinking' in body
+        return any(
+            token in body
+            for token in ('chat_template_kwargs', 'enable_thinking', 'reasoning_effort')
+        )
 
     def list_models(self) -> list:
         """Return model IDs from OpenAI-compatible /models endpoint."""
@@ -840,13 +860,15 @@ Suggestions:"""
         except Exception as e:
             return f"Error: {str(e)}"
 
-    def chat(self, messages: list, system_prompt: str = None, max_tokens: int = None) -> str:
+    def chat(self, messages: list, system_prompt: str = None, max_tokens: int = None,
+             disable_thinking: bool = True) -> str:
         """Send a multi-turn chat and return the full response (non-streaming).
         
         Args:
             messages: list of {"role": "user"|"assistant", "content": "..."} dicts
             system_prompt: optional system-level instruction
             max_tokens: optional token limit override
+            disable_thinking: provider parametreleriyle düşünmeyi kapat (varsayılan açık)
         
         Returns:
             str: The assistant's reply
@@ -869,6 +891,8 @@ Suggestions:"""
             "max_tokens": mt,
             "stream": False,
         }
+        if disable_thinking:
+            payload.update(self._thinking_disabled_fields())
 
         try:
             self._ensure_not_rate_limited()
@@ -879,6 +903,16 @@ Suggestions:"""
                 timeout=self.request_timeout,
             )
             retry_after = self._register_rate_limit(response)
+            if disable_thinking and self._is_unsupported_thinking_response(response):
+                # Sunucu düşünme kapatma alanını tanımıyor: alanı düşürüp tekrar dene.
+                self._drop_thinking_fields(payload)
+                response = self.session.post(
+                    f"{self.api_url}/chat/completions",
+                    headers={"Content-Type": "application/json"},
+                    json=payload,
+                    timeout=self.request_timeout,
+                )
+                retry_after = self._register_rate_limit(response)
             if self._is_invalid_model_response(response):
                 models = self.list_models()
                 if models:
@@ -905,13 +939,15 @@ Suggestions:"""
         except Exception as e:
             return f"Error: {str(e)}"
 
-    def chat_stream(self, messages: list, system_prompt: str = None, max_tokens: int = None):
+    def chat_stream(self, messages: list, system_prompt: str = None, max_tokens: int = None,
+                    disable_thinking: bool = True):
         """Send a multi-turn chat with SSE streaming; yields token strings one by one.
         
         Args:
             messages: list of {"role": "user"|"assistant", "content": "..."} dicts
             system_prompt: optional system-level instruction
             max_tokens: optional token limit override
+            disable_thinking: provider parametreleriyle düşünmeyi kapat (varsayılan açık)
         
         Yields:
             str: incremental token content chunks
@@ -936,17 +972,32 @@ Suggestions:"""
             "max_tokens": mt,
             "stream": True,
         }
+        if disable_thinking:
+            payload.update(self._thinking_disabled_fields())
 
         # Model auto-detect on first attempt
         try:
             self._ensure_not_rate_limited()
-            with self.session.post(
+            response = self.session.post(
                 f"{self.api_url}/chat/completions",
                 headers={"Content-Type": "application/json"},
                 json=payload,
                 timeout=self.request_timeout,
                 stream=True,
-            ) as response:
+            )
+            if disable_thinking and self._is_unsupported_thinking_response(response):
+                # Sunucu düşünme kapatma alanını tanımıyor: alanı düşürüp tekrar dene.
+                response.close()
+                self._drop_thinking_fields(payload)
+                response = self.session.post(
+                    f"{self.api_url}/chat/completions",
+                    headers={"Content-Type": "application/json"},
+                    json=payload,
+                    timeout=self.request_timeout,
+                    stream=True,
+                )
+
+            with response:
                 if self._is_invalid_model_response(response):
                     models = self.list_models()
                     if models:
