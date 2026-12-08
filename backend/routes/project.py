@@ -3,7 +3,7 @@ import os
 import zipfile
 from datetime import datetime
 from backend.database import db
-from backend.progress_tracker import progress_tracker
+from backend.progress_tracker import progress_tracker, TaskCancelled
 from backend.logger import logger, log_upload, log_error, log_audit
 from backend.rag_index import RagIndex
 from config.config import UPLOAD_DIR
@@ -288,6 +288,7 @@ def upload_project():
         logger.debug(f"[Project {project_id}] Found {total_to_process} files to process")
 
         for idx, (file_path, file_name) in enumerate(all_files):
+            progress_tracker.raise_if_cancelled(task_id)
             rel_path = os.path.relpath(file_path, extract_dir)
 
             # Update progress for each file
@@ -345,6 +346,15 @@ def upload_project():
             'files_skipped': skipped_files,
             'message': 'Project uploaded successfully'
         }), 201
+
+    except TaskCancelled:
+        progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        try:
+            if 'zip_path' in locals() and os.path.exists(zip_path):
+                os.remove(zip_path)
+        except Exception:
+            pass
+        return jsonify({'error': 'İptal edildi', 'cancelled': True, 'task_id': task_id}), 200
 
     except Exception as e:
         log_error(f"upload_project (task: {task_id})", e, project_name=project_name)
@@ -420,6 +430,7 @@ def add_files_to_project(project_id):
                 total_to_process = len(all_files)
                 
                 for idx, (fpath, fname) in enumerate(all_files):
+                    progress_tracker.raise_if_cancelled(task_id)
                     rel_path = os.path.relpath(fpath, temp_extract_dir)
                     current_progress = 30 + int((idx / total_to_process) * 60) if total_to_process > 0 else 30
                     progress_tracker.update(task_id, progress=current_progress, detail=f'İşleniyor: {rel_path}')
@@ -602,6 +613,15 @@ def add_files_to_project(project_id):
                 'message': 'Files added successfully'
             }), 201
             
+        except TaskCancelled:
+            progress_tracker.complete(task_id, success=False, message='İptal edildi')
+            try:
+                if 'temp_extract_dir' in locals() and os.path.isdir(temp_extract_dir):
+                    shutil.rmtree(temp_extract_dir, ignore_errors=True)
+            except Exception:
+                pass
+            return jsonify({'error': 'İptal edildi', 'cancelled': True, 'task_id': task_id}), 200
+
         except Exception as e:
             log_error(f"add_files_to_project (task: {task_id})", e, project_id=project_id)
             progress_tracker.complete(task_id, success=False, message=f'Hata: {str(e)}')
@@ -785,6 +805,7 @@ def import_git_project():
         logger.debug(f"[Project {project_id}] Found {total_to_process} files to process from Git")
         
         for idx, (file_path, file_name) in enumerate(all_files):
+            progress_tracker.raise_if_cancelled(task_id)
             rel_path = os.path.relpath(file_path, clone_dir)
             
             # Update progress
@@ -842,6 +863,16 @@ def import_git_project():
             'message': 'Git project imported successfully'
         }), 201
     
+    except TaskCancelled:
+        progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        try:
+            clone_dir = os.path.join(UPLOAD_DIR, f'project_{project_id}_git')
+            if os.path.exists(clone_dir):
+                shutil.rmtree(clone_dir, ignore_errors=True)
+        except Exception:
+            pass
+        return jsonify({'error': 'İptal edildi', 'cancelled': True, 'task_id': task_id}), 200
+
     except Exception as e:
         log_error(f"import_git_project (task: {task_id})", e, project_name=project_name, repo_url=repo_url)
         progress_tracker.complete(task_id, success=False, message=f'Hata: {str(e)}')

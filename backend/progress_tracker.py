@@ -3,6 +3,18 @@ import threading
 from datetime import datetime
 from typing import Dict, Any, List
 
+
+class TaskCancelled(Exception):
+    """Raised inside a worker when the user requested cancellation.
+
+    Workers catch this at their top level and mark the task as cancelled.
+    """
+
+    def __init__(self, task_id: str):
+        self.task_id = task_id
+        super().__init__(f'Task {task_id} cancelled')
+
+
 class ProgressTracker:
     """Thread-safe progress tracker for upload and analysis operations"""
     
@@ -25,6 +37,7 @@ class ProgressTracker:
                 'progress': 0,
                 'total': total_steps,
                 'current_step': 'Başlatılıyor...',
+                'cancel_requested': False,
                 'details': [],
                 'metrics': {
                     'total_functions': 0,
@@ -124,12 +137,51 @@ class ProgressTracker:
                 stats['total_avg_duration_seconds'] = 0.0
             return stats
     
+    def request_cancel(self, task_id: str) -> bool:
+        """Request cooperative cancellation of a running task.
+
+        Returns True if the request was recorded, False if the task does not
+        exist or is already finished. The worker is responsible for noticing
+        the flag (via ``is_cancelled``/``raise_if_cancelled``) and stopping.
+        """
+        with self._lock:
+            task = self._progress.get(task_id)
+            if not task:
+                return False
+            if task.get('status') not in ('started', 'cancelling'):
+                return False
+            task['cancel_requested'] = True
+            task['status'] = 'cancelling'
+            task['current_step'] = 'İptal ediliyor...'
+            task['updated_at'] = datetime.now().isoformat()
+            return True
+
+    def is_cancelled(self, task_id: str) -> bool:
+        """Return True if cancellation was requested for the task."""
+        with self._lock:
+            task = self._progress.get(task_id)
+            return bool(task and task.get('cancel_requested'))
+
+    def raise_if_cancelled(self, task_id: str) -> None:
+        """Raise ``TaskCancelled`` if cancellation was requested."""
+        if self.is_cancelled(task_id):
+            raise TaskCancelled(task_id)
+
     def complete(self, task_id: str, success: bool = True, message: str = None) -> None:
         """Mark task as completed"""
         with self._lock:
             if task_id not in self._progress:
                 return
-            
+
+            cancelled = bool(self._progress[task_id].get('cancel_requested')) and not success
+            if cancelled:
+                self._progress[task_id]['status'] = 'cancelled'
+                self._progress[task_id]['current_step'] = message or 'İptal edildi'
+                metrics = self._progress[task_id].setdefault('metrics', {})
+                metrics['estimated_remaining_seconds'] = None
+                self._progress[task_id]['updated_at'] = datetime.now().isoformat()
+                return
+
             self._progress[task_id]['status'] = 'completed' if success else 'failed'
             self._progress[task_id]['progress'] = 100
             self._progress[task_id]['current_step'] = message or ('Tamamlandı' if success else 'Hata')
