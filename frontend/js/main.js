@@ -159,12 +159,39 @@ async function loadProjects() {
             const ftsCount = project.rag_fts_indexed || 0;
             const ragStatus = project.rag_status || '';
 
+            // GELIS33: her oran icin ayri renk (kirmizi -> turuncu -> sari -> yesil)
+            const pct = (value) => totalFuncs > 0 ? Math.min(100, Math.round((value / totalFuncs) * 100)) : 0;
+            const aiPct = project.ai_summary_pct != null ? Number(project.ai_summary_pct) : pct(aiCount);
+            const ragPct = pct(ftsCount);
+            const embPct = pct(embCount);
+            const rateColor = (p) => {
+                if (p >= 90) return '#27ae60';
+                if (p >= 67) return '#f1c40f';
+                if (p >= 34) return '#e67e22';
+                if (p > 0) return '#e74c3c';
+                return '#bdc3c7';
+            };
+            const metricRow = (label, value, color) => `
+                <div class="project-metric">
+                    <span class="project-metric-label">${label}</span>
+                    <div class="project-metric-bar">
+                        <div class="project-metric-fill" style="width:${value}%; background:${color};"></div>
+                    </div>
+                    <span class="project-metric-pct" style="color:${color};">${value}%</span>
+                </div>`;
+
             card.innerHTML = `
+                <div class="project-card-accent" style="background:linear-gradient(90deg, ${rateColor(aiPct)} 0 33.33%, ${rateColor(ragPct)} 33.33% 66.66%, ${rateColor(embPct)} 66.66% 100%);"></div>
                 <h3>${project.name}</h3>
                 <p>${project.description || 'Açıklama yok'}</p>
+                <div class="project-metrics">
+                    ${metricRow('AI', aiPct, rateColor(aiPct))}
+                    ${metricRow('RAG', ragPct, rateColor(ragPct))}
+                    ${metricRow('Emb', embPct, rateColor(embPct))}
+                </div>
                 <p style="font-size:12px; color:#4a4a4a; margin:6px 0 4px 0;">
                     <strong>RAG:</strong> FTS ${ftsCount}/${totalFuncs} | Emb ${embCount}/${totalFuncs} ${ragStatus ? `(${ragStatus})` : ''}<br>
-                    <strong>AI:</strong> ${aiCount}/${totalFuncs} (${project.ai_summary_pct || 0}%)
+                    <strong>AI:</strong> ${aiCount}/${totalFuncs} (${aiPct}%)
                 </p>
                 <small>Yüklenme: ${new Date(project.upload_date).toLocaleDateString('tr-TR')}</small>
                 <div class="project-card-actions">
