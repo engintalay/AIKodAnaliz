@@ -3,7 +3,9 @@ import json
 from flask import Blueprint, request, jsonify
 from backend.database import db
 from backend.rag_index import RagIndex
-from backend.permission_manager import get_user_from_session, check_project_access
+from backend.permission_manager import (
+    get_user_from_session, check_project_access, get_user_projects,
+)
 from backend.logger import logger
 
 bp = Blueprint('rag', __name__, url_prefix='/api/rag')
@@ -32,7 +34,23 @@ def search_project(project_id):
     if not query:
         return jsonify({'error': 'Sorgu boş olamaz'}), 400
 
-    function_results = RagIndex.search(project_id, query, limit=15)
+    # GELIS32: optional cross-project search over the projects the user can read.
+    cross_project = request.args.get('cross_project', '').lower() in ('1', 'true', 'yes', 'on')
+    include_source = request.args.get(
+        'include_source', '1' if cross_project else '0'
+    ).lower() in ('1', 'true', 'yes', 'on')
+
+    project_ids = None
+    if cross_project:
+        user = get_user_from_session()
+        if user:
+            project_ids = [p['id'] for p in get_user_projects(user['id'])]
+        else:
+            project_ids = [project_id]
+        if project_id not in project_ids:
+            project_ids.append(project_id)
+
+    function_results = RagIndex.search(project_id, query, limit=15, project_ids=project_ids)
     for item in function_results:
         item['result_type'] = 'function'
 
@@ -50,7 +68,7 @@ def search_project(project_id):
         if len(excerpt) > 260:
             excerpt = excerpt[:260].rstrip() + '...'
 
-        key = (file_name, chunk_index)
+        key = (hit.get('project_id'), file_name, chunk_index)
         existing = doc_results_map.get(key)
         payload = {
             'id': None,
@@ -61,6 +79,8 @@ def search_project(project_id):
             'signature': None,
             'file_name': file_name,
             'doc_chunk_index': chunk_index,
+            'project_id': hit.get('project_id'),
+            'project_name': hit.get('project_name'),
             'score': round(raw_score, 4),
             'result_type': 'document',
         }
@@ -68,17 +88,28 @@ def search_project(project_id):
             doc_results_map[key] = payload
 
     # Embedding hits (0-1 scale), keep moderate threshold.
-    for hit in RagIndex.search_doc_chunks(project_id, query, limit=10):
+    for hit in RagIndex.search_doc_chunks(project_id, query, limit=10, project_ids=project_ids):
         if float(hit.get('score') or 0.0) >= 0.15:
             _add_doc_hit(hit, score_scale=1.0)
 
     # Lexical fallback always contributes (highly useful for exact phrase matches).
-    for hit in RagIndex.search_doc_chunks_fallback(project_id, query, limit=10):
+    for hit in RagIndex.search_doc_chunks_fallback(project_id, query, limit=10, project_ids=project_ids):
         _add_doc_hit(hit, score_scale=1.0)
 
     doc_results = sorted(doc_results_map.values(), key=lambda x: x['score'], reverse=True)[:8]
 
-    results = sorted(function_results + doc_results, key=lambda x: float(x.get('score') or 0.0), reverse=True)[:20]
+    # GELIS32: raw source-file search finds symbols that are not in `functions`
+    # (e.g. a class defined in another project).
+    source_results = []
+    if include_source:
+        source_results = RagIndex.search_source_files(
+            project_id, query, limit=10, project_ids=project_ids
+        )
+
+    results = sorted(
+        function_results + doc_results + source_results,
+        key=lambda x: float(x.get('score') or 0.0), reverse=True
+    )[:20]
 
     best_score = 0.0
     if results:
