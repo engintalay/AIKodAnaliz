@@ -82,11 +82,11 @@ Görev bellek-içidir; sunucu restart'ı veya süre aşımında `{status:'failed
 | GET | `/api/analysis/global-ai-stats` | Bellek-içi toplam AI metrikleri (restart'ta sıfırlanır) |
 | GET | `/api/analysis/active-tasks` | Devam eden progress görevleri |
 | GET | `/api/analysis/recent-files` | Son geçerli özet üretilen fonksiyonlar. Query: `limit` (vars. 20) |
-| POST | `/api/analysis/task/<task_id>/cancel` | Görevi iptal işaretle (aşağıdaki uyarıya bakın) |
+| POST | `/api/analysis/task/<task_id>/cancel` | Kooperatif iptal talebi. `{message, task_id, status: "cancelling"}`; worker bir sonraki kontrol noktasında durur |
 
 **bulk-ai-summary:** Query `task_id` **zorunlu** (yoksa 400). Body (ops.): `extra_criteria`, `extra_question`. AI bağlı değilse **503**. Daemon thread başlatır → **202** `{message, task_id}`. Hedefler: `ai_summary` boş / `⚠️` / `Error:` ile başlayanlar. Audit: `bulk_ai_summary_started`.
 
-> ⚠️ **İptal kozmetiktir:** `cancel` yalnız tracker durumunu `failed/İptal edildi` yapar; çalışan worker thread durmaz.
+> **İptal (GELIS21):** `cancel` artık kooperatif çalışır. Tracker `cancel_requested` bayrağını ve `cancelling` durumunu set eder; worker döngüleri (`bulk-ai-summary`, dosya/proje analizi, ZIP/git import, tek fonksiyon özeti) her adımda bayrağı kontrol eder ve `TaskCancelled` ile erken çıkar. İptal edilen görev `cancelled` durumuna geçer. Devam eden tek bir LLM HTTP çağrısı kesilemez; o çağrı bitene kadar beklenir, sonrasında yeni iş başlatılmaz. Progress durumu bellek-içidir (restart'ta kaybolur).
 
 ## 4. Kullanıcılar, Ayarlar ve İzinler (`/api/users` — routes/user.py)
 

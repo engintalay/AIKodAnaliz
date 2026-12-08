@@ -2,7 +2,7 @@ from flask import Blueprint, request, jsonify
 from backend.ai_client import LocalAIClient
 from backend.database import db
 from backend.analyzers.advanced_analyzer import AdvancedCodeAnalyzer
-from backend.progress_tracker import progress_tracker
+from backend.progress_tracker import progress_tracker, TaskCancelled
 from backend.logger import logger, log_analysis, log_ai_call, log_error, log_audit, log_file_analysis_start, log_file_analysis_complete
 from backend.permission_manager import (
     get_user_from_session, login_required, admin_required,
@@ -405,7 +405,8 @@ def analyze_project(project_id):
             'SELECT function_name, class_name, ai_summary FROM functions WHERE project_id = ?',
             (project_id,)
         )
-        for r in existing_rows:
+        for row in existing_rows:
+            r = dict(row)
             kval = f"{r['class_name']}.{r['function_name']}" if r.get('class_name') else r['function_name']
             if r.get('ai_summary'):
                 preserved_summaries[kval] = r['ai_summary']
@@ -460,6 +461,8 @@ def analyze_project(project_id):
         total_files = len(rows) if rows else 1
         
         for idx, row in enumerate(rows):
+            if task_id:
+                progress_tracker.raise_if_cancelled(task_id)
             file_id = row[0]
             content = row[1]
             language = row[2]
@@ -642,6 +645,8 @@ def analyze_project(project_id):
         inserted_pairs = set()
         
         for idx, caller in enumerate(funcs_data):
+            if task_id:
+                progress_tracker.raise_if_cancelled(task_id)
             # Extract caller's block
             lines = caller['content'].split('\n')
             start = max(0, caller['start_line'] - 1)
@@ -805,6 +810,12 @@ def analyze_project(project_id):
             'files_skipped_failed': skipped_with_error
         }), 200
     
+    except TaskCancelled:
+        if task_id:
+            progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        logger.info(f"Analysis cancelled for project {project_id}")
+        return jsonify({'error': 'İptal edildi', 'cancelled': True, 'task_id': task_id}), 200
+
     except Exception as e:
         if task_id:
             progress_tracker.complete(task_id, success=False, message=f'Analiz hatası: {e}')
@@ -859,6 +870,9 @@ def _generate_ai_summary_recursive_impl(function_id, client, visited=None, depth
         return None, processed
     
     visited.add(function_id)
+
+    if task_id:
+        progress_tracker.raise_if_cancelled(task_id)
     
     # Get function details
     row = db.execute_query(
@@ -1373,6 +1387,10 @@ def get_ai_summary(function_id):
             'summary': summary
         }), 200
     
+    except TaskCancelled:
+        progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        return jsonify({'error': 'İptal edildi', 'cancelled': True, 'task_id': task_id}), 200
+
     except Exception as e:
         log_error(f"get_ai_summary (function: {function_id})", e)
         if task_id:
@@ -1435,6 +1453,8 @@ def _bulk_generate_worker(project_id, task_id, user_id, temperature, top_p, max_
             return client
 
         def _process(func):
+            if progress_tracker.is_cancelled(task_id):
+                return None
             func_id = func['id']
             func_name = func['function_name']
             class_name = func.get('class_name')
@@ -1479,10 +1499,15 @@ def _bulk_generate_worker(project_id, task_id, user_id, temperature, top_p, max_
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f'BulkAI-{project_id}') as pool:
             list(pool.map(_process, missing_funcs))
 
+        if progress_tracker.is_cancelled(task_id):
+            progress_tracker.complete(task_id, success=False, message='İptal edildi')
+            logger.info(f"Bulk AI generation cancelled for project {project_id}.")
+            return
+
         # İkinci süpürme: paralel çalışmada claim nedeniyle atlanan veya hata
         # alan fonksiyonlar sırayla değil, aynı havuzla tekrar denenir.
         remaining = _fetch_missing_summary_functions(project_id)
-        if remaining:
+        if remaining and not progress_tracker.is_cancelled(task_id):
             logger.info(
                 f"Bulk AI generation sweep 2 for project {project_id} - "
                 f"{len(remaining)} functions still missing summaries."
@@ -1503,6 +1528,10 @@ def _bulk_generate_worker(project_id, task_id, user_id, temperature, top_p, max_
             f"Bulk AI generation completed for project {project_id}: "
             f"{state['processed']} processed, {state['saved']} saved."
         )
+
+    except TaskCancelled:
+        progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        logger.info(f"Bulk AI generation cancelled for project {project_id}.")
 
     except Exception as e:
         logger.error(f"Error in _bulk_generate_worker for project {project_id}: {e}")
@@ -1627,6 +1656,8 @@ def analyze_file_missing_functions(file_id):
         # Analyze each function
         analyzed = 0
         for idx, func_row in enumerate(func_result):
+            if task_id:
+                progress_tracker.raise_if_cancelled(task_id)
             func_id = func_row[0]
 
             if task_id:
@@ -1685,6 +1716,15 @@ def analyze_file_missing_functions(file_id):
             'task_id': task_id
         }), 200
     
+    except TaskCancelled:
+        progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        return jsonify({
+            'success': False,
+            'cancelled': True,
+            'task_id': task_id,
+            'message': 'Görev iptal edildi'
+        }), 200
+
     except Exception as e:
         log_error(f"analyze_file_missing_functions (file: {file_id})", e)
         task_id = request.args.get('task_id')
@@ -1821,6 +1861,7 @@ def reanalyze_error_summaries():
 
         for idx, function_id in enumerate(targets):
             if task_id:
+                progress_tracker.raise_if_cancelled(task_id)
                 progress_tracker.update(
                     task_id,
                     progress=min(95, 10 + int((idx / max(total, 1)) * 85)),
@@ -1875,6 +1916,14 @@ def reanalyze_error_summaries():
             'failed': failed_count,
             'task_id': task_id,
             'message': f'{success_count} fonksiyon başarıyla yeniden analiz edildi'
+        }), 200
+    except TaskCancelled:
+        progress_tracker.complete(task_id, success=False, message='İptal edildi')
+        return jsonify({
+            'success': False,
+            'cancelled': True,
+            'task_id': task_id,
+            'message': 'Görev iptal edildi'
         }), 200
     except Exception as e:
         if task_id:
@@ -2283,19 +2332,33 @@ def get_recent_ai_files():
 @bp.route('/task/<task_id>/cancel', methods=['POST'])
 @login_required
 def cancel_task(task_id):
-    """Cancel a running task"""
+    """Request cooperative cancellation of a running task.
+
+    The worker thread notices the flag at its next checkpoint and stops;
+    this endpoint only records the request (it does not kill the thread).
+    """
     try:
         task = progress_tracker.get_progress(task_id)
         if not task:
             return jsonify({'error': 'Task not found'}), 404
-        
+
+        if task.get('status') == 'cancelling':
+            return jsonify({
+                'message': 'İptal talebi zaten alındı',
+                'task_id': task_id,
+                'status': 'cancelling',
+            }), 200
+
         if task.get('status') != 'started':
             return jsonify({'error': 'Task is not running'}), 400
-        
-        # Mark task as cancelled
-        progress_tracker.complete(task_id, success=False, message='İptal edildi')
-        logger.info(f"Task {task_id} cancelled by user")
-        
-        return jsonify({'message': 'Task cancelled', 'task_id': task_id}), 200
+
+        progress_tracker.request_cancel(task_id)
+        logger.info(f"Task {task_id} cancellation requested by user")
+
+        return jsonify({
+            'message': 'İptal talebi alındı',
+            'task_id': task_id,
+            'status': 'cancelling',
+        }), 200
     except Exception as e:
         return jsonify({'error': str(e)}), 500
