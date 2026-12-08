@@ -2048,9 +2048,11 @@ async function loadDiagramData() {
                         id: node.id.toString(),
                         label: node.label,
                         type: node.type,
-                        summary: node.summary
+                        summary: node.summary,
+                        is_external: !!node.is_external,
+                        external_source: node.external_source || ''
                     },
-                    classes: (node.is_entry_point ? 'entry ' : '') + (node.type || '')
+                    classes: (node.is_entry_point ? 'entry ' : '') + (node.type || '') + (node.is_external ? ' external-node' : '')
                 })),
                 ...data.edges
                     // Filter out edges with nonexistent nodes (defensive check)
@@ -2058,8 +2060,10 @@ async function loadDiagramData() {
                     .map(edge => ({
                         data: {
                             source: edge.from.toString(),
-                            target: edge.to.toString()
-                        }
+                            target: edge.to.toString(),
+                            call_type: edge.call_type || ''
+                        },
+                        classes: edge.call_type === 'external_call' ? 'external-edge' : ''
                     }))
             ],
             style: [
@@ -2092,6 +2096,14 @@ async function loadDiagramData() {
                     }
                 },
                 {
+                    selector: 'node.external-node',
+                    style: {
+                        'background-color': '#8e44ad',
+                        'border-style': 'dashed',
+                        'border-color': '#6c3483'
+                    }
+                },
+                {
                     selector: 'edge',
                     style: {
                         'line-color': '#95a5a6',
@@ -2099,6 +2111,14 @@ async function loadDiagramData() {
                         'target-arrow-shape': 'triangle',
                         'curve-style': 'bezier',
                         'width': 2
+                    }
+                },
+                {
+                    selector: 'edge.external-edge',
+                    style: {
+                        'line-color': '#8e44ad',
+                        'target-arrow-color': '#8e44ad',
+                        'line-style': 'dashed'
                     }
                 },
                 {
@@ -2176,6 +2196,44 @@ async function exportDiagram() {
 // SECTION: Functions
 // ============================================
 
+async function loadExternalSettings() {
+    if (!currentProjectId) return;
+    try {
+        const resp = await fetch(`${API_URL}/analysis/project/${currentProjectId}/external-settings`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const enabledEl = document.getElementById('externalAnalysisEnabled');
+        const maxEl = document.getElementById('externalMaxFunctions');
+        if (enabledEl) enabledEl.checked = !!data.enabled;
+        if (maxEl) {
+            maxEl.value = data.max_functions;
+            maxEl.max = data.hard_limit || 2000;
+        }
+    } catch (err) {
+        console.warn('Harici analiz ayarları yüklenemedi:', err);
+    }
+}
+
+async function saveExternalSettings() {
+    if (!currentProjectId) return;
+    const enabledEl = document.getElementById('externalAnalysisEnabled');
+    const maxEl = document.getElementById('externalMaxFunctions');
+    try {
+        const resp = await fetch(`${API_URL}/analysis/project/${currentProjectId}/external-settings`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                enabled: enabledEl ? enabledEl.checked : true,
+                max_functions: maxEl ? parseInt(maxEl.value, 10) || 0 : 2000
+            })
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        showMessage('Başarılı', 'Harici analiz ayarları kaydedildi.');
+    } catch (err) {
+        showError('Hata', 'Ayarlar kaydedilemedi: ' + err.message);
+    }
+}
+
 async function loadFunctions() {
     try {
         console.log('loadFunctions started. currentProjectId:', currentProjectId, 'API_URL:', API_URL);
@@ -2185,6 +2243,8 @@ async function loadFunctions() {
             showError('Hata', 'Proje seçilmedi. Lütfen bir proje açınız.');
             return;
         }
+
+        loadExternalSettings();
 
         const url = `${API_URL}/analysis/project/${currentProjectId}/functions`;
         console.log('Fetching from URL:', url);
@@ -2196,7 +2256,13 @@ async function loadFunctions() {
             throw new Error(`HTTP ${response.status}: ${response.statusText}`);
         }
 
-        const functions = await response.json();
+        let functions = await response.json();
+
+        // GELIS29: harici fonksiyonları isteğe göre gizle
+        const showExternalEl = document.getElementById('showExternalFunctions');
+        if (showExternalEl && !showExternalEl.checked && Array.isArray(functions)) {
+            functions = functions.filter(f => !f.is_external);
+        }
 
         // Ensure functions from @Service files are processed first so they appear at top
         if (Array.isArray(functions)) {
@@ -2310,8 +2376,11 @@ async function loadFunctions() {
                     const summaryIcon = hasSummary ? '✅' : '❌';
 
                     // Minimal HTML - dependencies lazy-loaded when class opens
+                    const externalBadge = func.is_external
+                        ? `<span class="badge external-badge" style="background:#8e44ad;color:#fff;padding:2px 6px;border-radius:12px;margin-left:8px;font-size:11px;" title="${func.external_source || ''}">HARİCİ${func.external_kind ? ' · ' + func.external_kind : ''}</span>`
+                        : '';
                     item.innerHTML = `
-                        <h5 style="color: ${summaryColor};">${summaryIcon} ${func.function_name} ${func.is_service_file ? '<span class="badge service-badge" style="background:#f39c12;color:#fff;padding:2px 6px;border-radius:12px;margin-left:8px;font-size:11px;">SERVICE</span>' : ''} <small>(${func.function_type})</small></h5>
+                        <h5 style="color: ${summaryColor};">${summaryIcon} ${func.function_name} ${func.is_service_file ? '<span class="badge service-badge" style="background:#f39c12;color:#fff;padding:2px 6px;border-radius:12px;margin-left:8px;font-size:11px;">SERVICE</span>' : ''} ${externalBadge} <small>(${func.function_type})</small></h5>
                         <p style="color: #666;">${func.ai_summary || 'Özet henüz oluşturulmadı'}</p>
                         <div class="function-meta">
                             Satırlar: ${func.start_line}-${func.end_line}
@@ -3033,6 +3102,12 @@ function setupSearchListener() {
             pkgDiv.style.display = pkgHasVisible ? 'block' : 'none';
         });
     });
+
+    // GELIS29: harici fonksiyon filtresi değişince listeyi yenile
+    const showExternalEl = document.getElementById('showExternalFunctions');
+    if (showExternalEl) {
+        showExternalEl.onchange = () => loadFunctions();
+    }
 }
 
 // ============================================
@@ -4762,15 +4837,21 @@ async function showCallGraph(functionId) {
                         id: node.id.toString(),
                         label: node.label,
                         title: node.title,
-                        is_target: node.is_target_node
+                        is_target: node.is_target_node,
+                        is_external: !!node.is_external,
+                        external_source: node.external_source || ''
                     },
-                    classes: node.is_target_node ? 'target-node' : 'dependent-node'
+                    classes: node.is_target_node
+                        ? 'target-node'
+                        : (node.is_external ? 'external-node' : 'dependent-node')
                 })),
                 ...data.edges.map(edge => ({
                     data: {
                         source: edge.from.toString(),
-                        target: edge.to.toString()
-                    }
+                        target: edge.to.toString(),
+                        call_type: edge.call_type || ''
+                    },
+                    classes: edge.call_type === 'external_call' ? 'external-edge' : ''
                 }))
             ],
             style: [
@@ -4806,6 +4887,14 @@ async function showCallGraph(functionId) {
                     }
                 },
                 {
+                    selector: 'node.external-node',
+                    style: {
+                        'background-color': '#8e44ad',
+                        'border-style': 'dashed',
+                        'border-color': '#6c3483'
+                    }
+                },
+                {
                     selector: 'edge',
                     style: {
                         'line-color': '#95a5a6',
@@ -4814,6 +4903,14 @@ async function showCallGraph(functionId) {
                         'curve-style': 'bezier',
                         'width': 2,
                         'arrow-scale': 1.2
+                    }
+                },
+                {
+                    selector: 'edge.external-edge',
+                    style: {
+                        'line-color': '#8e44ad',
+                        'target-arrow-color': '#8e44ad',
+                        'line-style': 'dashed'
                     }
                 }
             ],

@@ -67,6 +67,8 @@ class Database:
                     upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     admin_id INTEGER,
+                    external_analysis_enabled INTEGER DEFAULT 1,
+                    external_max_functions INTEGER DEFAULT 2000,
                     FOREIGN KEY (admin_id) REFERENCES users(id)
                 )
             ''')
@@ -81,6 +83,7 @@ class Database:
                     language TEXT,
                     content TEXT,
                     hash TEXT,
+                    is_external INTEGER DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (project_id) REFERENCES projects(id),
                     UNIQUE(project_id, file_path)
@@ -104,6 +107,10 @@ class Database:
                     ai_summary TEXT,
                     class_name TEXT,
                     package_name TEXT,
+                    is_external INTEGER DEFAULT 0,
+                    external_source TEXT,
+                    external_kind TEXT,
+                    summary_pending INTEGER DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (project_id) REFERENCES projects(id),
                     FOREIGN KEY (file_id) REFERENCES source_files(id)
@@ -341,6 +348,29 @@ class Database:
             func_columns = {row[1] for row in cursor.fetchall()}
             if 'updated_at' not in func_columns:
                 cursor.execute('ALTER TABLE functions ADD COLUMN updated_at TIMESTAMP')
+
+            # Migration (GELIS29): harici/bağımlılık fonksiyonları
+            if 'is_external' not in func_columns:
+                cursor.execute('ALTER TABLE functions ADD COLUMN is_external INTEGER DEFAULT 0')
+            if 'external_source' not in func_columns:
+                cursor.execute('ALTER TABLE functions ADD COLUMN external_source TEXT')
+            if 'external_kind' not in func_columns:
+                cursor.execute('ALTER TABLE functions ADD COLUMN external_kind TEXT')
+            if 'summary_pending' not in func_columns:
+                cursor.execute('ALTER TABLE functions ADD COLUMN summary_pending INTEGER DEFAULT 0')
+
+            cursor.execute("PRAGMA table_info(source_files)")
+            source_columns = {row[1] for row in cursor.fetchall()}
+            if 'is_external' not in source_columns:
+                cursor.execute('ALTER TABLE source_files ADD COLUMN is_external INTEGER DEFAULT 0')
+
+            # Migration (GELIS29): proje bazlı harici analiz ayarları
+            cursor.execute("PRAGMA table_info(projects)")
+            project_columns = {row[1] for row in cursor.fetchall()}
+            if 'external_analysis_enabled' not in project_columns:
+                cursor.execute('ALTER TABLE projects ADD COLUMN external_analysis_enabled INTEGER DEFAULT 1')
+            if 'external_max_functions' not in project_columns:
+                cursor.execute('ALTER TABLE projects ADD COLUMN external_max_functions INTEGER DEFAULT 2000')
 
             cursor.execute("PRAGMA table_info(doc_chunks)")
             doc_chunk_columns = {row[1] for row in cursor.fetchall()}
