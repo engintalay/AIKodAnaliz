@@ -99,18 +99,18 @@ def get_function_callgraph(function_id):
         
         # Get Level 1 Up (Callers of the target function)
         callers = db.execute_query(
-            '''SELECT caller_function_id, callee_function_id 
+            '''SELECT caller_function_id, callee_function_id, call_type
                FROM function_calls 
                WHERE callee_function_id = ? AND project_id = ?''',
             (function_id, project_id)
         )
         for row in callers:
             valid_node_ids.add(row[0])
-            edges.append({'from': row[0], 'to': row[1]})
+            edges.append({'from': row[0], 'to': row[1], 'call_type': row[2]})
             
         # Get Level 1 Down (Callees of the target function)
         callees = db.execute_query(
-            '''SELECT caller_function_id, callee_function_id 
+            '''SELECT caller_function_id, callee_function_id, call_type
                FROM function_calls 
                WHERE caller_function_id = ? AND project_id = ?''',
             (function_id, project_id)
@@ -119,12 +119,12 @@ def get_function_callgraph(function_id):
         for row in callees:
             valid_node_ids.add(row[1])
             l1_down_ids.add(row[1])
-            edges.append({'from': row[0], 'to': row[1]})
+            edges.append({'from': row[0], 'to': row[1], 'call_type': row[2]})
             
         # Get Level 2 Down (Callees of the Level 1 Callees)
         if l1_down_ids:
             placeholders = ','.join(['?'] * len(l1_down_ids))
-            query = f'''SELECT caller_function_id, callee_function_id 
+            query = f'''SELECT caller_function_id, callee_function_id, call_type
                        FROM function_calls 
                        WHERE caller_function_id IN ({placeholders}) AND project_id = ?'''
             params = list(l1_down_ids) + [project_id]
@@ -132,7 +132,7 @@ def get_function_callgraph(function_id):
             for row in l2_callees:
                 valid_node_ids.add(row[1])
                 # Ensure we don't duplicate edges if already added
-                edge_dict = {'from': row[0], 'to': row[1]}
+                edge_dict = {'from': row[0], 'to': row[1], 'call_type': row[2]}
                 if edge_dict not in edges:
                     edges.append(edge_dict)
 
@@ -140,7 +140,8 @@ def get_function_callgraph(function_id):
         nodes = []
         if valid_node_ids:
             placeholders = ','.join(['?'] * len(valid_node_ids))
-            func_query = f'''SELECT id, function_name, function_type, class_name, ai_summary
+            func_query = f'''SELECT id, function_name, function_type, class_name, ai_summary,
+                                    is_external, external_source, external_kind
                              FROM functions 
                              WHERE id IN ({placeholders})'''
             func_rows = db.execute_query(func_query, list(valid_node_ids))
@@ -151,6 +152,9 @@ def get_function_callgraph(function_id):
                 f_type = row[2]
                 c_name = row[3]
                 summary = row[4]
+                is_external = row[5] if len(row) > 5 else 0
+                external_source = row[6] if len(row) > 6 else None
+                external_kind = row[7] if len(row) > 7 else None
                 
                 qualified_label = f"{c_name}.{f_name}" if c_name else f_name
                 
@@ -163,7 +167,10 @@ def get_function_callgraph(function_id):
                     'summary': summary or 'No summary',
                     'title': f"{qualified_label} ({f_type})",
                     'is_entry_point': False, # Not strictly tracked for focal graphs
-                    'is_target_node': f_id == function_id # Important for UI highlighting
+                    'is_target_node': f_id == function_id, # Important for UI highlighting
+                    'is_external': bool(is_external),
+                    'external_source': external_source,
+                    'external_kind': external_kind
                 })
                 
         return jsonify({

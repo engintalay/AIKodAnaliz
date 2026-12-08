@@ -3,13 +3,17 @@ from backend.ai_client import LocalAIClient
 from backend.database import db
 from backend.analyzers.advanced_analyzer import AdvancedCodeAnalyzer
 from backend.progress_tracker import progress_tracker, TaskCancelled
+from backend.external_resolver import (
+    parse_imports, resolve_external_call, MAX_EXTERNAL_FUNCTIONS,
+)
 from backend.logger import logger, log_analysis, log_ai_call, log_error, log_audit, log_file_analysis_start, log_file_analysis_complete
 from backend.permission_manager import (
     get_user_from_session, login_required, admin_required,
     check_permission, check_project_access,
 )
-from config.config import AI_SUMMARY_WORKERS, AI_SUMMARY_MAX_TOKENS
+from config.config import AI_SUMMARY_WORKERS, AI_SUMMARY_MAX_TOKENS, UPLOAD_DIR
 import json
+import os
 import uuid
 import re
 import threading
@@ -272,6 +276,62 @@ def extract_imported_symbols(content, language):
                 symbols.add(leaf)
 
     return symbols
+
+
+def _external_file_id(project_id, descriptor, file_cache):
+    """Harici fonksiyon için sentetik source_files kaydı (yoksa oluştur)."""
+    path = descriptor['file_path']
+    if path in file_cache:
+        return file_cache[path]
+    row = db.execute_query(
+        'SELECT id FROM source_files WHERE project_id = ? AND file_path = ?',
+        (project_id, path),
+    )
+    if row:
+        file_id = row[0]['id']
+    else:
+        file_id = db.execute_insert(
+            '''INSERT INTO source_files
+               (project_id, file_path, file_name, language, content, is_external)
+               VALUES (?, ?, ?, ?, ?, 1)''',
+            (project_id, path, descriptor['file_name'],
+             descriptor['language'], descriptor['content']),
+        )
+    file_cache[path] = file_id
+    return file_id
+
+
+def _get_or_create_external_function(project_id, descriptor, func_cache, file_cache):
+    """Harici fonksiyonu functions tablosuna yaz (aynı kaynak için tekrar yazmaz)."""
+    key = (
+        descriptor['external_source'],
+        descriptor.get('class_name') or '',
+        descriptor['function_name'],
+    )
+    if key in func_cache:
+        return func_cache[key]
+
+    file_id = _external_file_id(project_id, descriptor, file_cache)
+    func_id = db.execute_insert(
+        '''INSERT INTO functions
+           (project_id, file_id, function_name, function_type,
+            start_line, end_line, signature, parameters, return_type,
+            class_name, package_name, ai_summary,
+            is_external, external_source, external_kind, summary_pending)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)''',
+        (project_id, file_id, descriptor['function_name'],
+         descriptor.get('function_type') or 'external',
+         descriptor.get('start_line') or 1, descriptor.get('end_line') or 1,
+         descriptor.get('signature') or descriptor['function_name'],
+         json.dumps(descriptor.get('parameters') or []),
+         descriptor.get('return_type') or '',
+         descriptor.get('class_name'), descriptor.get('package_name'),
+         descriptor.get('ai_summary'),
+         descriptor['external_source'], descriptor['external_kind'],
+         descriptor.get('summary_pending') or 0),
+    )
+    func_cache[key] = func_id
+    return func_id
 
 bp = Blueprint('analysis', __name__, url_prefix='/api/analysis')
 
@@ -639,7 +699,65 @@ def analyze_project(project_id):
                 class_funcs_map[class_name][func_name] = func_id
         
         imported_symbols_by_file = {}
-        
+        import_index_by_file = {}
+        external_resolve_cache = {}
+        external_func_cache = {}
+        external_file_cache = {}
+        external_count = 0
+        project_root = os.path.join(UPLOAD_DIR, f'project_{project_id}')
+
+        # GELIS29: proje bazlı harici analiz ayarları
+        external_enabled = True
+        external_limit = MAX_EXTERNAL_FUNCTIONS
+        try:
+            setting_rows = db.execute_query(
+                '''SELECT external_analysis_enabled, external_max_functions
+                   FROM projects WHERE id = ?''',
+                (project_id,),
+            )
+            if setting_rows:
+                sr = dict(setting_rows[0])
+                external_enabled = bool(sr.get('external_analysis_enabled', 1))
+                configured = sr.get('external_max_functions')
+                if configured:
+                    external_limit = max(0, min(int(configured), MAX_EXTERNAL_FUNCTIONS))
+        except Exception as e:
+            logger.warning(f"[Project {project_id}] External settings read failed: {e}")
+
+        def _cancel_check():
+            if task_id:
+                progress_tracker.raise_if_cancelled(task_id)
+
+        def _resolve_external(caller, receiver, name):
+            """Harici çağrıyı çöz; limit aşılırsa None döner."""
+            nonlocal external_count
+            if not external_enabled or external_count >= external_limit:
+                return None
+            file_id = caller['file_id']
+            if file_id not in import_index_by_file:
+                import_index_by_file[file_id] = parse_imports(
+                    caller.get('content', ''),
+                    caller.get('language', ''),
+                )
+            descriptor = resolve_external_call(
+                project_id,
+                caller.get('language', ''),
+                import_index_by_file[file_id],
+                receiver,
+                name,
+                project_root,
+                db,
+                cache=external_resolve_cache,
+                cancel_check=_cancel_check,
+            )
+            if not descriptor:
+                return None
+            callee_id = _get_or_create_external_function(
+                project_id, descriptor, external_func_cache, external_file_cache
+            )
+            external_count += 1
+            return callee_id
+
         # ✅ OPTIMIZATION 2: Collect all inserts for batch operation
         function_calls_batch = []
         inserted_pairs = set()
@@ -696,8 +814,16 @@ def analyze_project(project_id):
             for receiver, method_name in qualified_calls:
                 # ONLY match this/self (we know the type = current class)
                 if receiver.lower() not in ('this', 'self'):
-                    # Unknown receiver type - cannot reliably match without type inference
-                    # Example: selector.execute() - is selector a DALResult? ServiceHandler? Unknown!
+                    # Unknown receiver type: try resolving as an external/imported call.
+                    callee_id = _resolve_external(caller, receiver, method_name)
+                    if callee_id and callee_id != caller_id:
+                        pair = (caller_id, callee_id)
+                        if pair not in inserted_pairs:
+                            function_calls_batch.append(
+                                (project_id, caller_id, callee_id, 'external_call')
+                            )
+                            inserted_pairs.add(pair)
+                            dependencies_found += 1
                     continue
                 
                 # this.method() or self.method() → look in same class
@@ -755,7 +881,23 @@ def analyze_project(project_id):
                 )
                 inserted_pairs.add(pair)
                 dependencies_found += 1
-            
+
+            # 3. IMPORTED SYMBOLS: foo() where foo is imported from a dependency
+            for called_name in unqualified_calls:
+                if called_name not in file_imported_symbols:
+                    continue
+                callee_id = _resolve_external(caller, None, called_name)
+                if not callee_id or callee_id == caller_id:
+                    continue
+                pair = (caller_id, callee_id)
+                if pair in inserted_pairs:
+                    continue
+                function_calls_batch.append(
+                    (project_id, caller_id, callee_id, 'external_call')
+                )
+                inserted_pairs.add(pair)
+                dependencies_found += 1
+
             # ✅ OPTIMIZATION 3: Update progress during dependency detection
             if task_id and total_funcs > 0:
                 progress_percent = (idx + 1) / total_funcs
@@ -2142,7 +2284,8 @@ def get_project_functions(project_id):
         rows = db.execute_query(
             '''SELECT f.id, f.project_id, f.file_id, f.function_name, f.function_type,
                       f.start_line, f.end_line, f.signature, f.ai_summary,
-                      f.class_name, f.package_name, s.file_path, s.content
+                      f.class_name, f.package_name, s.file_path, s.content,
+                      f.is_external, f.external_source, f.external_kind, f.summary_pending
                FROM functions f 
                LEFT JOIN source_files s ON f.file_id = s.id 
                WHERE f.project_id = ?''',
@@ -2163,7 +2306,7 @@ def get_project_functions(project_id):
 
         # Build caller/callee maps for function tab
         dep_rows = db.execute_query(
-            '''SELECT fc.caller_function_id, fc.callee_function_id,
+            '''SELECT fc.caller_function_id, fc.callee_function_id, fc.call_type,
                       caller.function_name AS caller_name,
                       callee.function_name AS callee_name,
                       caller.class_name AS caller_class,
@@ -2193,7 +2336,8 @@ def get_project_functions(project_id):
                 'id': callee_id,
                 'function_name': callee_name,
                 'class_name': callee_class,
-                'qualified_name': callee_qualified
+                'qualified_name': callee_qualified,
+                'call_type': dep['call_type']
             })
             caller_map.setdefault(callee_id, []).append({
                 'id': caller_id,
@@ -2250,6 +2394,55 @@ def get_dependencies(project_id):
         )
         dependencies = [dict(row) for row in rows]
         return jsonify(dependencies), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/project/<int:project_id>/external-settings', methods=['GET'])
+@check_project_access('read')
+def get_external_settings(project_id):
+    """GELIS29: proje bazlı harici analiz ayarlarını döndür."""
+    try:
+        rows = db.execute_query(
+            '''SELECT external_analysis_enabled, external_max_functions
+               FROM projects WHERE id = ?''',
+            (project_id,),
+        )
+        if not rows:
+            return jsonify({'error': 'Proje bulunamadı'}), 404
+        row = dict(rows[0])
+        return jsonify({
+            'enabled': bool(row.get('external_analysis_enabled', 1)),
+            'max_functions': row.get('external_max_functions') or MAX_EXTERNAL_FUNCTIONS,
+            'hard_limit': MAX_EXTERNAL_FUNCTIONS,
+        }), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/project/<int:project_id>/external-settings', methods=['PUT'])
+@check_project_access('write')
+def update_external_settings(project_id):
+    """GELIS29: harici analiz ayarlarını güncelle."""
+    try:
+        data = request.json or {}
+        enabled = 1 if data.get('enabled', True) else 0
+        try:
+            max_functions = int(data.get('max_functions', MAX_EXTERNAL_FUNCTIONS))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Geçersiz limit değeri'}), 400
+        max_functions = max(0, min(max_functions, MAX_EXTERNAL_FUNCTIONS))
+        db.execute_update(
+            '''UPDATE projects
+               SET external_analysis_enabled = ?, external_max_functions = ?
+               WHERE id = ?''',
+            (enabled, max_functions, project_id),
+        )
+        return jsonify({
+            'message': 'Ayarlar güncellendi',
+            'enabled': bool(enabled),
+            'max_functions': max_functions,
+        }), 200
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
