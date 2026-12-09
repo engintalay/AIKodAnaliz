@@ -374,7 +374,10 @@
                                 <button class="btn btn-secondary" style="font-size:12px;padding:3px 8px;"
                                     onclick="saveExternalSettings()">Kaydet</button>
                             </span>
+                            <button class="btn btn-secondary" style="font-size:12px;padding:4px 10px;margin-left:16px;"
+                                onclick="scanProjectSecurity()" title="Tüm fonksiyonlarda güvenlik risklerini tara">🛡️ Güvenlik Taraması</button>
                         </div>
+                        <div id="projectSecurityResults" style="display:none;margin-bottom:16px;"></div>
                         <div id="functionsList" class="functions-list">
                             <!-- Functions akan buraya yüklenecek -->
                         </div>
@@ -919,8 +922,13 @@
                     <button id="btnGenerateAI" class="btn btn-secondary"
                         style="padding: 5px 10px; font-size: 12px; margin-left: 5px;" onclick="generateAISummary()">🤖
                         AI Özeti Al</button>
+                    <button id="btnSecurityScan" class="btn btn-secondary"
+                        style="padding: 5px 10px; font-size: 12px; margin-left: 5px;" onclick="scanFunctionSecurity()">🛡️
+                        Güvenlik Tara</button>
                 </div>
             </div>
+
+            <div id="funcSecurityResults" style="display: none; margin-top: 15px;"></div>
 
             <div id="sourceCodeContainer" style="margin-top: 15px;">
                 <div class="controls-header"

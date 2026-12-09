@@ -83,6 +83,10 @@ Görev bellek-içidir; sunucu restart'ı veya süre aşımında `{status:'failed
 | GET | `/api/analysis/active-tasks` | Devam eden progress görevleri |
 | GET | `/api/analysis/recent-files` | Son geçerli özet üretilen fonksiyonlar. Query: `limit` (vars. 20) |
 | POST | `/api/analysis/task/<task_id>/cancel` | Kooperatif iptal talebi. `{message, task_id, status: "cancelling"}`; worker bir sonraki kontrol noktasında durur |
+| POST | `/api/analysis/function/<fid>/security-scan` | **GELIS10** Tek fonksiyon güvenlik taraması. Body: `{use_ai: bool}` (vars. `true`). Statik kurallar + AI; bulgular `security_findings`'e yazılır. `{function_id, function_name, findings[], count, by_severity}` |
+| POST | `/api/analysis/project/<id>/security-scan` | **GELIS10** Tüm fonksiyonlar için güvenlik taraması. Body: `{use_ai: bool, limit: int}` (vars. `use_ai=false`). `{scanned_functions, count, by_severity, findings[]}` |
+| GET | `/api/analysis/project/<id>/security-findings` | **GELIS10** Kayıtlı bulgular. Query: `function_id`, `severity` (ops.) |
+| DELETE | `/api/analysis/project/<id>/security-findings` | **GELIS10** Bulguları temizle. Query: `function_id` (ops.) |
 
 **bulk-ai-summary:** Query `task_id` **zorunlu** (yoksa 400). Body (ops.): `extra_criteria`, `extra_question`. AI bağlı değilse **503**. Daemon thread başlatır → **202** `{message, task_id}`. Hedefler: `ai_summary` boş / `⚠️` / `Error:` ile başlayanlar. Audit: `bulk_ai_summary_started`.
 

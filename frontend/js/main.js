@@ -6,6 +6,17 @@ let currentProjectName = '';
 let currentUser = null;
 let cy = null;
 
+// Escape user/AI supplied text before injecting into innerHTML.
+function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 // ============================================
 // SECTION: Message Modal Functions
 // ============================================
@@ -2968,6 +2979,116 @@ function fallbackCopyToClipboard(text) {
         showError('Hata', 'Kopyalama başarısız oldu: ' + err.message);
     } finally {
         document.body.removeChild(textarea);
+    }
+}
+
+// ============================================================
+// GELIS10: Security scanning
+// ============================================================
+const SECURITY_SEVERITY_META = {
+    critical: { label: 'Kritik', color: '#b71c1c', bg: '#fdecea' },
+    high: { label: 'Yüksek', color: '#e53935', bg: '#fdecea' },
+    medium: { label: 'Orta', color: '#ef6c00', bg: '#fff4e5' },
+    low: { label: 'Düşük', color: '#9e9d24', bg: '#fbfbe6' },
+    info: { label: 'Bilgi', color: '#546e7a', bg: '#eceff1' }
+};
+
+function securitySeverityBadge(severity) {
+    const meta = SECURITY_SEVERITY_META[(severity || '').toLowerCase()] || SECURITY_SEVERITY_META.info;
+    return `<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;color:${meta.color};background:${meta.bg};border:1px solid ${meta.color}33;">${meta.label}</span>`;
+}
+
+function renderSecurityFindings(findings, container, options = {}) {
+    if (!container) return;
+    const list = Array.isArray(findings) ? findings : [];
+    if (list.length === 0) {
+        container.innerHTML = `<div style="padding:12px 14px;border-radius:6px;background:#e8f5e9;color:#2e7d32;font-size:13px;">✅ Güvenlik riski bulunmadı.</div>`;
+        container.style.display = 'block';
+        return;
+    }
+    const showFunction = Boolean(options.showFunction);
+    const cards = list.map(f => {
+        const fnLine = showFunction && f.function_name
+            ? `<div style="font-size:12px;color:#607d8b;margin-bottom:4px;">🔧 ${escapeHtml(f.function_name)}${f.line_hint ? ' · satır ' + escapeHtml(String(f.line_hint)) : ''}</div>`
+            : (f.line_hint ? `<div style="font-size:12px;color:#607d8b;margin-bottom:4px;">Satır ${escapeHtml(String(f.line_hint))}</div>` : '');
+        const desc = f.description ? `<div style="font-size:13px;color:#37474f;margin:6px 0;white-space:pre-wrap;">${escapeHtml(f.description)}</div>` : '';
+        const rec = f.recommendation ? `<div style="font-size:12px;color:#2e7d32;background:#f1f8e9;border-radius:4px;padding:6px 8px;margin-top:6px;">💡 ${escapeHtml(f.recommendation)}</div>` : '';
+        return `<div style="border:1px solid #e0e6ed;border-left:4px solid ${(SECURITY_SEVERITY_META[(f.severity||'').toLowerCase()]||SECURITY_SEVERITY_META.info).color};border-radius:6px;padding:10px 12px;margin-bottom:8px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:13px;color:#263238;">${escapeHtml(f.title || 'Bulgu')}</strong>
+                ${securitySeverityBadge(f.severity)}
+            </div>
+            ${fnLine}
+            ${desc}
+            ${rec}
+        </div>`;
+    }).join('');
+    container.innerHTML = `<div style="max-height:420px;overflow-y:auto;">${cards}</div>`;
+    container.style.display = 'block';
+}
+
+async function scanFunctionSecurity() {
+    if (!currentModalFunctionId) return;
+    const container = document.getElementById('funcSecurityResults');
+    const btn = document.getElementById('btnSecurityScan');
+    if (container) {
+        container.style.display = 'block';
+        container.innerHTML = '<div style="padding:10px;color:#607d8b;font-size:13px;">🛡️ Güvenlik taraması yapılıyor...</div>';
+    }
+    if (btn) btn.disabled = true;
+    try {
+        const response = await fetch(`${API_URL}/analysis/function/${currentModalFunctionId}/security-scan`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ use_ai: true })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        renderSecurityFindings(data.findings, container);
+    } catch (error) {
+        if (container) {
+            container.style.display = 'block';
+            container.innerHTML = `<div style="padding:10px;border-radius:6px;background:#fdecea;color:#b71c1c;font-size:13px;">Tarama hatası: ${escapeHtml(error.message)}</div>`;
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function scanProjectSecurity() {
+    if (!currentProjectId) {
+        showError('Hata', 'Önce bir proje seçin.');
+        return;
+    }
+    const container = document.getElementById('projectSecurityResults');
+    if (container) {
+        container.style.display = 'block';
+        container.innerHTML = '<div style="padding:12px;color:#607d8b;font-size:13px;">🛡️ Tüm fonksiyonlar taranıyor...</div>';
+    }
+    try {
+        const response = await fetch(`${API_URL}/analysis/project/${currentProjectId}/security-scan`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ use_ai: false })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        const sev = data.by_severity || {};
+        const summary = `<div style="padding:10px 12px;border-radius:6px;background:#eef4fb;color:#2c5f8a;font-size:13px;margin-bottom:10px;">
+            ${data.scanned_functions} fonksiyon tarandı · <strong>${data.count}</strong> bulgu ·
+            Kritik: ${sev.critical || 0}, Yüksek: ${sev.high || 0}, Orta: ${sev.medium || 0}, Düşük: ${sev.low || 0}
+        </div>`;
+        if (container) {
+            container.innerHTML = summary;
+            const inner = document.createElement('div');
+            container.appendChild(inner);
+            renderSecurityFindings(data.findings, inner, { showFunction: true });
+        }
+    } catch (error) {
+        if (container) {
+            container.style.display = 'block';
+            container.innerHTML = `<div style="padding:10px;border-radius:6px;background:#fdecea;color:#b71c1c;font-size:13px;">Tarama hatası: ${escapeHtml(error.message)}</div>`;
+        }
     }
 }
 

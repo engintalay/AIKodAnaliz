@@ -321,6 +321,25 @@ class Database:
                 )
             ''')
 
+            # GELIS10: security scan findings
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS security_findings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL,
+                    function_id INTEGER,
+                    severity TEXT NOT NULL,
+                    category TEXT,
+                    title TEXT NOT NULL,
+                    description TEXT,
+                    line_hint TEXT,
+                    recommendation TEXT,
+                    source TEXT DEFAULT 'static',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                    FOREIGN KEY (function_id) REFERENCES functions(id) ON DELETE CASCADE
+                )
+            ''')
+
             # FTS5 for document search (GELIS8)
             cursor.execute('''
                 CREATE VIRTUAL TABLE IF NOT EXISTS fts_documents

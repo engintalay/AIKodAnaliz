@@ -2562,3 +2562,105 @@ def cancel_task(task_id):
         }), 200
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+
+# ============================================================
+# GELIS10: Security scanning
+# ============================================================
+
+def _security_client(user_id=None):
+    """Build an AI client for security scans; returns None when unavailable."""
+    try:
+        return LocalAIClient(user_id=user_id)
+    except Exception as exc:  # pragma: no cover - config dependent
+        logger.warning(f"Security scan AI client unavailable: {exc}")
+        return None
+
+
+@bp.route('/function/<int:function_id>/security-scan', methods=['POST'])
+@login_required
+def security_scan_function(function_id):
+    """Run a security scan for a single function (static + optional AI)."""
+    from backend import security_scanner
+
+    payload = request.get_json(silent=True) or {}
+    use_ai = bool(payload.get('use_ai', True))
+
+    rows = db.execute_query(
+        'SELECT project_id FROM functions WHERE id = ?', (function_id,)
+    )
+    if not rows:
+        return jsonify({'error': 'Fonksiyon bulunamadı'}), 404
+    project_id = dict(rows[0])['project_id']
+
+    user = get_user_from_session()
+    client = _security_client(user['id'] if user else None) if use_ai else None
+    try:
+        result = security_scanner.scan_function(
+            function_id, use_ai=use_ai and client is not None, client=client
+        )
+    except Exception as exc:
+        logger.error(f"Security scan failed for function {function_id}: {exc}")
+        return jsonify({'error': f'Güvenlik taraması başarısız: {exc}'}), 500
+
+    if result is None:
+        return jsonify({'error': 'Fonksiyon bulunamadı'}), 404
+    result['project_id'] = project_id
+    return jsonify(result), 200
+
+
+@bp.route('/project/<int:project_id>/security-scan', methods=['POST'])
+@check_project_access('read')
+def security_scan_project(project_id):
+    """Run a security scan across all functions of a project."""
+    from backend import security_scanner
+
+    payload = request.get_json(silent=True) or {}
+    use_ai = bool(payload.get('use_ai', False))
+    limit = payload.get('limit')
+
+    user = get_user_from_session()
+    client = _security_client(user['id'] if user else None) if use_ai else None
+    try:
+        result = security_scanner.scan_project(
+            project_id,
+            use_ai=use_ai and client is not None,
+            limit=limit,
+            client=client,
+        )
+    except Exception as exc:
+        logger.error(f"Security scan failed for project {project_id}: {exc}")
+        return jsonify({'error': f'Güvenlik taraması başarısız: {exc}'}), 500
+
+    log_audit(user, 'security_scan', 'project', project_id, request=request)
+    return jsonify(result), 200
+
+
+@bp.route('/project/<int:project_id>/security-findings', methods=['GET'])
+@check_project_access('read')
+def security_findings(project_id):
+    """List persisted security findings for a project."""
+    from backend import security_scanner
+
+    function_id = request.args.get('function_id', type=int)
+    severity = request.args.get('severity')
+    findings = security_scanner.get_findings(
+        project_id, function_id=function_id, severity=severity
+    )
+    return jsonify({
+        'project_id': project_id,
+        'count': len(findings),
+        'by_severity': security_scanner._count_by_severity(findings),
+        'findings': findings,
+    }), 200
+
+
+@bp.route('/project/<int:project_id>/security-findings', methods=['DELETE'])
+@check_project_access('write')
+def clear_security_findings(project_id):
+    """Clear persisted security findings for a project (or one function)."""
+    from backend import security_scanner
+
+    function_id = request.args.get('function_id', type=int)
+    deleted = security_scanner.clear_findings(project_id, function_id=function_id)
+    return jsonify({'deleted': deleted}), 200
