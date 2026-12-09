@@ -67,4 +67,8 @@ temp/
 # OS
 Thumbs.db
 .DS_STORE
+
+# Agent / dev ortamı
+.serena/
+.dev.pid
 database/*

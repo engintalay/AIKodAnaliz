@@ -43,6 +43,34 @@ OpenCode bu kurallara uyar.
 - Küçük ve anlamlı commit'ler tercih edilir.
 - Commit öncesi `git status` kontrol edilir; ilgisiz dosyalar eklenmez.
 
+## İzole Geliştirme Ortamı Kuralı (Büyük Değişiklikler)
+
+Büyük değişiklikler (şema/migration, çoklu kullanıcı, ekip/org, auth,
+eşzamanlılık vb.) CANLI kod ve CANLI veritabanı üzerinde geliştirilemez.
+
+1. Her büyük değişiklik için izole ortam hazırlanır:
+   - Ayrı git worktree (canlı dizin `main`'de kalır)
+   - Ayrı port (canlı 5000; dev 5001, 5002, ...)
+   - Ayrı veritabanı kopyası (canlı DB'ye yazılmaz)
+   - Ayrı uploads dizini
+   - Ayrı venv ve ayrı `.env` (farklı `SECRET_KEY`)
+2. Geliştirme ve tüm testler izole ortamda yapılır.
+3. İzole ortamda testler tamamlanmadan ana koda migration YAPILMAZ.
+4. Ana koda migration (merge + canlı DB migration) için
+   KULLANICIDAN AÇIK ONAY alınmadan hiçbir işlem yapılmaz.
+5. Onay sonrası sıra: yedek → canlı DB migration (additive) →
+   doğrulama → merge → smoke test → gerekirse geri alma.
+
+### İzole Ortam Script'leri
+
+| Script | Görev |
+| --- | --- |
+| `scripts/dev-env.sh <TODO-ID> <PORT>` | Worktree açar, venv kurar, DB+uploads kopyalar, `.env` yazar |
+| `scripts/dev-start.sh <TODO-ID>` | Dev sunucuyu ilgili portta başlatır (canlı 5000'e dokunmaz) |
+| `scripts/dev-stop.sh <TODO-ID>` | Sadece dev portunu durdurur |
+| `scripts/dev-status.sh` | Canlı + tüm dev ortamlarının port/DB/branch durumu |
+| `scripts/promote.sh <TODO-ID>` | **Onay sorar**, yedek alır, canlı DB migration + merge yapar |
+
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
