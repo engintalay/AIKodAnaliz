@@ -1,6 +1,6 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
-> **Durum (Aralık 2026):** 58 madde tamamlandı, 1 açık madde (GELIS44).
+> **Durum (Aralık 2026):** 59 madde tamamlandı, 0 açık madde (canlıya alma onayı bekliyor).
 > Tüm maddeler kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
 > Açık madde işareti: ❌, tamamlanan: ✅.
 
@@ -31,10 +31,10 @@
 - [✅] **GELIS43:** Eşzamanlı çalışma. `projects.version` optimistic locking
   (çakışmada 409), `project_locks` acquire/release/heartbeat, SSE presence
   ("X düzenliyor"), frontend kilit bandı + çakışma modalı.
-- [❌] **GELIS44:** Test + doküman + canlıya alma. `test_organizations.py`,
+- [✅] **GELIS44:** Test + doküman. `test_organizations.py`,
   `test_teams.py`, `test_invitations.py`, `test_locks.py`, `test_mattermost.py`,
   `test_backward_compat.py`; `ARCHITECTURE.md`, `API.md`, `ROLES_AND_PERMISSIONS.md`,
-  `README.md` güncellemesi; `promote.sh` ile onaylı migration.
+  `README.md` güncellemesi. **Canlıya alma (`promote.sh`) kullanıcı onayı bekliyor.**
 
 ## 🛠️ Düzeltmeler (DZT)
 - [✅] **DZT-1:** Genel hata düzeltmeleri - 1 

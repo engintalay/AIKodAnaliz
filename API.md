@@ -248,6 +248,78 @@ Log satırı: `{user_id, username, action, resource_type, resource_id, details, 
 
 ---
 
+## 13. Organizasyonlar (`/api/orgs` — routes/org.py)
+
+Çoklu kiracı (multi-tenant) desteği. Kullanıcı tek bir organizasyona bağlıdır
+(`users.org_id`); süper admin (`is_superadmin`) tüm organizasyonları yönetir.
+
+| Metod | Yol | Yetki | Açıklama |
+|---|---|---|---|
+| GET | `/api/orgs` | session | Süper admin tümünü, diğerleri yalnız kendi org'unu listeler |
+| POST | `/api/orgs` | süper admin | `{name, slug}`; slug çakışması → 409 |
+| GET | `/api/orgs/<id>` | org üyesi / süper admin | Org detayı |
+| PUT | `/api/orgs/<id>` | süper admin | `{name, slug}` güncelle |
+| POST | `/api/orgs/<id>/select` | org üyesi | Aktif org'u session'a yazar (`active_org_id`) |
+| GET | `/api/orgs/<id>/members` | org üyesi / süper admin | Org üyeleri |
+
+## 14. Ekipler (`/api/teams` — routes/org.py)
+
+Bir organizasyon içinde çoklu ekip; kullanıcı birden fazla ekibe üye olabilir.
+Ekip rolleri: `owner`, `admin`, `member`, `viewer`.
+
+| Metod | Yol | Açıklama |
+|---|---|---|
+| GET | `/api/teams` | Kullanıcının org'undaki / üye olduğu ekipler |
+| POST | `/api/teams` | `{name, description}`; aynı org'da isim çakışması → 409 |
+| GET | `/api/teams/<id>` | Ekip detayı |
+| PUT | `/api/teams/<id>` | Ekip güncelle |
+| DELETE | `/api/teams/<id>` | Ekip sil |
+| GET | `/api/teams/<id>/members` | Üyeler (`team_role` ile) |
+| POST | `/api/teams/<id>/members` | `{user_id, team_role}`; geçersiz rol → 400 |
+| PUT | `/api/teams/<id>/members/<user_id>` | `{team_role}` güncelle |
+| DELETE | `/api/teams/<id>/members/<user_id>` | Üyeyi çıkar |
+
+## 15. Davetler (`/api/invitations` — routes/org.py)
+
+Davetler token ile oluşturulur; gönderim Mattermost DM üzerinden yapılır.
+`/invite?token=...` sayfası daveti kabul eder; hesap yoksa kullanıcı adı + parola
+ile hesap oluşturulur.
+
+| Metod | Yol | Yetki | Açıklama |
+|---|---|---|---|
+| GET | `/api/invitations` | org admin | Org davetleri |
+| POST | `/api/invitations` | org admin | `{email|username, role, team_id}` → `{id, token}` |
+| DELETE | `/api/invitations/<id>` | org admin | Daveti iptal et |
+| POST | `/api/invitations/accept` | public | `{token, username?, password?}`; süresi dolmuş → 410, kullanılmış → 409 |
+
+## 16. Parola Sıfırlama ve Oturumlar (`/api/auth` — routes/auth.py)
+
+| Metod | Yol | Açıklama |
+|---|---|---|
+| POST | `/api/auth/password-reset/request` | `{identifier}`; kullanıcı yoksa da generic 200 (enumeration önlemi). Token Mattermost ile gönderilir |
+| POST | `/api/auth/password-reset/confirm` | `{token, new_password}` |
+| GET | `/api/auth/sessions` | Kullanıcının aktif oturumları |
+| DELETE | `/api/auth/sessions/<id>` | Oturumu iptal et |
+| POST | `/api/auth/register` | Self-registration (yapılandırılmışsa) |
+
+## 17. Eşzamanlılık: Kilit ve Presence (`/api/projects` — routes/locks.py)
+
+Optimistic kilit + presence. Kilit TTL'i 120 sn, heartbeat önerisi 45 sn.
+
+| Metod | Yol | Açıklama |
+|---|---|---|
+| GET | `/api/projects/<id>/lock` | Aktif kilidi döner (`lock` veya `null`) |
+| POST | `/api/projects/<id>/lock` | Kilidi al; başkası tutuyorsa **409** + mevcut `lock` |
+| POST | `/api/projects/<id>/lock/heartbeat` | Kilidi yenile; sahibi değilse **409** |
+| DELETE | `/api/projects/<id>/lock` | Kilidi bırak; sahibi değilse **409** |
+| GET | `/api/projects/<id>/presence` | SSE akışı; 3 sn aralık, en fazla 300 sn ("X düzenliyor") |
+
+`PUT /api/projects/<id>` gövdesinde `version` gönderilirse optimistic locking
+uygulanır: eski sürüm → **409** `{conflict: true, current_version, current}`.
+`version` gönderilmezse eski davranış korunur (geriye dönük uyumluluk).
+
+---
+
 ## Bilinen Davranışlar ve Uyarılar (özet)
 
 1. `POST /api/projects/<id>/add-file` iki kez tanımlı; **geçerli olan `project.py`** sürümüdür (tek dosya alanı, otomatik Tree-sitter tetiklemez).

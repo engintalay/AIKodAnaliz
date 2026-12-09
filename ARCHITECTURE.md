@@ -53,7 +53,7 @@
 - **`advanced_analyzer.py` (~1037 satır) — ana analizör.** Tree-sitter **zorunlu** (regex fallback yok). Diller: Java, Python, JavaScript, TypeScript (tsx), PHP. SQL dosyaları `sqlparse` ile ayrıca işlenir; nesne çıkarımı ortak `analyzers/sql_objects.py` modülündedir (procedure/function/view/trigger + **CREATE TABLE** ve **CREATE INDEX** + tablo bağımlılıkları; trigger = entry point). Tablo nesnelerinde `parameters` kolon adları, `signature` ise `CREATE TABLE <ad> (<n> kolon[, PK: ...])` biçimindedir; index nesneleri `CREATE [UNIQUE ...] INDEX <ad> ON <tablo> (<kolonlar>)` imzasıyla kaydedilir. Tırnaklı/köşeli adlar (`"dbo"."TABLO"`, `[SCHEMA].[PROC]`) normalize edilir; `ALTER TABLE`/`ALTER INDEX` yeni nesne sayılmaz. Çıktı: fonksiyonlar (`name, type, start/end_line, signature, parameters, return_type, class_name, package_name, is_entry`), entry_points, dependencies. Java'da Spring annotation'ları (`@RestController`, `@Service`, `@GetMapping`…) entry point olarak işaretlenir.
 - `code_analyzer.py` (450 satır) — legacy regex tabanlı analizör (geriye uyumluluk; yeni projelerde kullanılmıyor).
 
-### Route blueprint'leri (backend/routes/) — 11 adet
+### Route blueprint'leri (backend/routes/) — 16 adet
 
 | Blueprint | Prefix | Satır | Sorumluluk |
 |---|---|---|---|
@@ -68,13 +68,22 @@
 | `rag.py` | `/api/rag` | ~157 | İndeks build/status, birleşik arama, admin rebuild-all |
 | `project_files.py` | `/api/projects` | ~623 | Doküman chunk/embedding hattı, docs listele, rebuild-rag, dosya sunumu |
 | `export_import.py` | `/api/projects` | ~514 | `.aikodanaliz` export/import |
+| `global_search.py` | `/api/search` | — | Global arama |
+| `org.py` | `/api/orgs`, `/api/teams`, `/api/invitations` | — | Organizasyon, ekip, davet (GELIS39–42) |
+| `auth.py` | `/api/auth` | — | Parola sıfırlama, oturum listeleme/iptal, self-registration (GELIS41) |
+| `locks.py` | `/api/projects` | — | Proje kilidi, heartbeat, SSE presence (GELIS43) |
 
 > Tam endpoint dökümü: [API.md](API.md)
 
-## Veri Modeli (SQLite, 15 tablo + 2 FTS5)
+## Veri Modeli (SQLite, 24 tablo + 2 FTS5)
 
 ```
-users ──┬── projects (name UNIQUE, admin_id)
+organizations ──┬── user_organizations (org_role)
+                ├── teams ── team_members (team_role: owner/admin/member/viewer)
+                ├── invitations (token, role, team_id, expires_at)
+                └── org_ai_settings (org bazlı AI override)
+
+users ──┬── projects (name UNIQUE, admin_id, org_id, team_id, version)
         │        ├── source_files (content, language, added_files/** yolu)
         │        │      └── functions (class_name, package_name, ai_summary, updated_at)
         │        │             ├── function_calls (caller→callee)
@@ -83,12 +92,30 @@ users ──┬── projects (name UNIQUE, admin_id)
         │        ├── user_marks, version_history
         │        ├── project_documents (extracted_text)
         │        │      └── doc_chunks (chunk_index, embedding, page_start/end)
+        │        ├── project_locks (project_id PK, user_id, expires_at)
         │        └── fts_functions / fts_documents (FTS5 sanal tabloları)
         ├── project_permissions (UNIQUE(project_id,user_id), read_only)
         ├── user_settings (theme, ai_api_url + ai_api_key override, preferences)
+        ├── user_sessions (session_token, ip, user_agent, revoked_at)
+        ├── password_resets (token, expires_at, used_at)
         ├── ai_settings (provider, api_url, api_key, temperature, top_p, max_tokens, summary_max_tokens, timeout, embedding_model/api_url/api_key)
-        └── audit_logs (action, resource, ip, created_at)
+        └── audit_logs (action, resource, ip, created_at, org_id)
+
+schema_migrations (uygulanan additive migration kayıtları)
 ```
+
+### Çoklu kiracı (multi-tenant) modeli
+
+- Her kullanıcı tek bir organizasyona bağlıdır (`users.org_id`).
+- `is_superadmin=1` kullanıcılar tüm organizasyonları yönetir.
+- Organizasyon içinde çoklu ekip; kullanıcı birden fazla ekibe üye olabilir.
+- Proje görünürlüğü: org + ekip üyeliği + `project_permissions` (geriye dönük uyumlu).
+- `projects.admin_id` ve `project_permissions` eski davranışı korumak için tutulur.
+- `ai_settings` global kalır; org bazlı override `org_ai_settings` tablosundadır.
+- Migration'lar yalnızca **additive**'dir (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN`);
+  `DROP`/`RENAME` yapılmaz. Uygulananlar `schema_migrations`'a yazılır.
+- Eşzamanlı düzenleme: `projects.version` optimistic locking + `project_locks`
+  (TTL 120 sn) + SSE presence.
 
 Önemli kural ve davranışlar:
 

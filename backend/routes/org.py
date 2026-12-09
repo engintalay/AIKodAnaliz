@@ -7,7 +7,7 @@
 Yetkilendirme: superadmin tüm organizasyonlar; org_admin kendi organizasyonu.
 """
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, request, jsonify, session
 
@@ -372,7 +372,7 @@ def create_invitation():
         if not team or team[0]['org_id'] != org['id']:
             return jsonify({'error': 'Geçersiz ekip'}), 400
     token = secrets.token_urlsafe(32)
-    expires_at = (datetime.utcnow() + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+    expires_at = (datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
     inv_id = db.execute_insert(
         '''INSERT INTO invitations (org_id, email, username, role, team_id, token, invited_by, expires_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
@@ -431,7 +431,7 @@ def accept_invitation():
     inv = dict(rows[0])
     if inv.get('accepted_at'):
         return jsonify({'error': 'Davet zaten kullanılmış'}), 409
-    if inv.get('expires_at') and inv['expires_at'] < datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'):
+    if inv.get('expires_at') and inv['expires_at'] < datetime.now(timezone.utc).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S'):
         return jsonify({'error': 'Davet süresi dolmuş'}), 410
     # Mevcut kullanıcıyı bul (email/username)
     target = None
