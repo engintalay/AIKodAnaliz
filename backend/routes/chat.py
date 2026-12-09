@@ -9,7 +9,7 @@ from flask import Blueprint, request, jsonify, Response, stream_with_context
 from backend.database import db
 from backend.ai_client import LocalAIClient
 from backend.permission_manager import (
-    get_user_from_session, check_project_access, get_user_projects,
+    get_user_from_session, check_project_access, get_user_projects, login_required,
 )
 from backend.logger import logger, log_audit
 from backend.rag_index import RagIndex
@@ -334,6 +334,7 @@ def _build_context(
     function_ids: list[int] | None = None,
     selected_docs: list[dict] | None = None,
     project_ids: list[int] | None = None,
+    include_inventory: bool = True,
 ) -> tuple[str, str, list]:
     """Return (system_prompt, context_block, refs) for the LLM.
     Uses RagIndex for hybrid embedding + FTS5 + LIKE search.
@@ -341,6 +342,8 @@ def _build_context(
 
     If `function_ids` is provided, those functions are used as the primary context.
     GELIS32: `project_ids` extends function/document search to other projects.
+    GELIS36: `include_inventory=False` skips the single-project file inventory
+    (used by the general chat, which spans multiple projects).
     """
     if function_ids:
         funcs = RagIndex.search(project_id, query, limit=len(function_ids) or 10,
@@ -381,10 +384,14 @@ def _build_context(
     if ref_files:
         try:
             placeholders = ','.join('?' * len(ref_files))
+            # GELIS36: size lookup must cover every project in scope, not just
+            # the primary project (general chat spans multiple projects).
+            scope_ids = [int(pid) for pid in (project_ids or [project_id])]
+            scope_ph = ','.join('?' * len(scope_ids))
             size_rows = db.execute_query(
                 f'''SELECT file_name, LENGTH(content) FROM source_files
-                    WHERE project_id = ? AND file_name IN ({placeholders})''',
-                [project_id] + ref_files
+                    WHERE project_id IN ({scope_ph}) AND file_name IN ({placeholders})''',
+                scope_ids + ref_files
             )
             size_map = {row[0]: int(row[1] or 0) for row in size_rows}
             for r in refs:
@@ -513,7 +520,7 @@ def _build_context(
     if doc_parts:
         doc_block = '\n\n'.join(doc_parts[:3])
 
-    inventory_block = _build_file_inventory(project_id)
+    inventory_block = _build_file_inventory(project_id) if include_inventory else ''
 
     system_prompt = (
         f"Sen '{project_name}' projesinin AI kod asistanısın. "
@@ -535,72 +542,13 @@ def _build_context(
     return system_prompt, context_block, refs
 
 
-# ------------------------------------------------------------------
-# Routes
-# ------------------------------------------------------------------
+def _stream_chat_response(user, messages, system_prompt, refs, max_tokens=None):
+    """GELIS36: Shared SSE streaming response for project and general chat.
 
-@bp.route('/project/<int:project_id>', methods=['POST'])
-@check_project_access('read')
-def chat_with_project(project_id):
-    """Streaming SSE chat endpoint.
-    
-    Body JSON: { "message": "...", "history": [{"role": ..., "content": ...}, ...] }
-    Response: text/event-stream  (each chunk: 'data: <token>\\n\\n', ends with 'data: [DONE]\\n\\n')
+    Emits `event:refs` first, then token chunks as `data:` lines, and finally
+    `data:[DONE]`. Rate-limit and error conditions are reported as
+    `event:status` / `event:error` before `[DONE]`.
     """
-    user = get_user_from_session()
-
-    data = request.get_json(silent=True) or {}
-    user_message = (data.get('message') or '').strip()
-    history = data.get('history', [])  # list of {role, content}
-    context_function_ids = data.get('context_function_ids') or None
-    context_documents = data.get('context_documents') or None
-    attachment_ids = data.get('attachments') or []
-    cross_project = bool(data.get('cross_project'))
-    max_tokens = data.get('max_tokens') or None
-    if max_tokens:
-        try:
-            max_tokens = int(max_tokens)
-        except (ValueError, TypeError):
-            max_tokens = None
-
-    if not user_message:
-        return jsonify({'error': 'Mesaj boş olamaz'}), 400
-
-    # Fetch project info
-    proj_rows = db.execute_query('SELECT id, name FROM projects WHERE id = ?', (project_id,))
-    if not proj_rows:
-        return jsonify({'error': 'Proje bulunamadı'}), 404
-    project_name = dict(proj_rows[0])['name']
-
-    # GELIS32: cross-project context over the projects the user can read.
-    project_ids = None
-    if cross_project and user:
-        project_ids = [p['id'] for p in get_user_projects(user['id'])]
-        if project_id not in project_ids:
-            project_ids.append(project_id)
-
-    system_prompt, _, refs = _build_context(
-        project_id,
-        project_name,
-        user_message,
-        function_ids=context_function_ids,
-        selected_docs=context_documents,
-        project_ids=project_ids,
-    )
-
-    # GELIS29: inject chat-scoped attachments (not part of the project index).
-    attachment_block, attachment_refs = _load_chat_attachments(project_id, user, attachment_ids)
-    if attachment_block:
-        system_prompt = system_prompt + '\n\n' + attachment_block
-        refs.extend(attachment_refs)
-
-    # Build message list for LLM
-    messages = [dict(h) for h in history if h.get('role') in ('user', 'assistant')]
-    messages.append({'role': 'user', 'content': user_message})
-
-    log_audit(user, 'chat_message_sent', 'project', project_id,
-              details=user_message[:100], request=request)
-
     refs_json = json.dumps(refs, ensure_ascii=False)
 
     def generate():
@@ -654,7 +602,7 @@ def chat_with_project(project_id):
                     in_think = False
 
                 while True:
-                    start_idx = out.find('<think>')
+                    start_idx = out.find(' thinking')
                     if start_idx == -1:
                         break
                     end_idx = out.find('</think>', start_idx)
@@ -735,7 +683,6 @@ def chat_with_project(project_id):
             except GeneratorExit:
                 return
 
-
     return Response(
         stream_with_context(generate()),
         mimetype='text/event-stream',
@@ -744,6 +691,119 @@ def chat_with_project(project_id):
             'X-Accel-Buffering': 'no',  # disable Nginx buffering
         }
     )
+
+
+# ------------------------------------------------------------------
+# Routes
+# ------------------------------------------------------------------
+
+@bp.route('/project/<int:project_id>', methods=['POST'])
+@check_project_access('read')
+def chat_with_project(project_id):
+    """Streaming SSE chat endpoint.
+    
+    Body JSON: { "message": "...", "history": [{"role": ..., "content": ...}, ...] }
+    Response: text/event-stream  (each chunk: 'data: <token>\\n\\n', ends with 'data: [DONE]\\n\\n')
+    """
+    user = get_user_from_session()
+
+    data = request.get_json(silent=True) or {}
+    user_message = (data.get('message') or '').strip()
+    history = data.get('history', [])  # list of {role, content}
+    context_function_ids = data.get('context_function_ids') or None
+    context_documents = data.get('context_documents') or None
+    attachment_ids = data.get('attachments') or []
+    cross_project = bool(data.get('cross_project'))
+    max_tokens = data.get('max_tokens') or None
+    if max_tokens:
+        try:
+            max_tokens = int(max_tokens)
+        except (ValueError, TypeError):
+            max_tokens = None
+
+    if not user_message:
+        return jsonify({'error': 'Mesaj boş olamaz'}), 400
+
+    # Fetch project info
+    proj_rows = db.execute_query('SELECT id, name FROM projects WHERE id = ?', (project_id,))
+    if not proj_rows:
+        return jsonify({'error': 'Proje bulunamadı'}), 404
+    project_name = dict(proj_rows[0])['name']
+
+    # GELIS32: cross-project context over the projects the user can read.
+    project_ids = None
+    if cross_project and user:
+        project_ids = [p['id'] for p in get_user_projects(user['id'])]
+        if project_id not in project_ids:
+            project_ids.append(project_id)
+
+    system_prompt, _, refs = _build_context(
+        project_id,
+        project_name,
+        user_message,
+        function_ids=context_function_ids,
+        selected_docs=context_documents,
+        project_ids=project_ids,
+    )
+
+    # GELIS29: inject chat-scoped attachments (not part of the project index).
+    attachment_block, attachment_refs = _load_chat_attachments(project_id, user, attachment_ids)
+    if attachment_block:
+        system_prompt = system_prompt + '\n\n' + attachment_block
+        refs.extend(attachment_refs)
+
+    # Build message list for LLM
+    messages = [dict(h) for h in history if h.get('role') in ('user', 'assistant')]
+    messages.append({'role': 'user', 'content': user_message})
+
+    log_audit(user, 'chat_message_sent', 'project', project_id,
+              details=user_message[:100], request=request)
+
+    return _stream_chat_response(user, messages, system_prompt, refs, max_tokens)
+
+
+@bp.route('/general', methods=['POST'])
+@login_required
+def chat_general():
+    """GELIS36: General chat across every project the user can read.
+
+    Body JSON: { "message": "...", "history": [{"role": ..., "content": ...}, ...] }
+    Response: text/event-stream (same format as the project chat).
+    """
+    user = get_user_from_session()
+
+    data = request.get_json(silent=True) or {}
+    user_message = (data.get('message') or '').strip()
+    history = data.get('history', [])
+    max_tokens = data.get('max_tokens') or None
+    if max_tokens:
+        try:
+            max_tokens = int(max_tokens)
+        except (ValueError, TypeError):
+            max_tokens = None
+
+    if not user_message:
+        return jsonify({'error': 'Mesaj boş olamaz'}), 400
+
+    scope = [p['id'] for p in get_user_projects(user['id'])] if user else []
+    if not scope:
+        return jsonify({'error': 'Erişilebilir proje bulunamadı'}), 400
+
+    system_prompt, _, refs = _build_context(
+        scope[0],
+        'Tüm Projeler',
+        user_message,
+        project_ids=scope,
+        include_inventory=False,
+    )
+
+    messages = [dict(h) for h in history if h.get('role') in ('user', 'assistant')]
+    messages.append({'role': 'user', 'content': user_message})
+
+    log_audit(user, 'chat_message_sent', 'general', None,
+              details=user_message[:100], request=request)
+
+    return _stream_chat_response(user, messages, system_prompt, refs, max_tokens)
 
 
 @bp.route('/project/<int:project_id>/search', methods=['GET'])

@@ -623,6 +623,9 @@ let chatExpanded = false;
 // GELIS29: chat-scoped attachments (not added to the project/RAG index)
 let chatAttachments = [];   // { id, name, size, chars }
 let chatUploading = false;
+// GELIS36: general chat across all accessible projects
+let generalChatHistory = [];  // { role: 'user'|'assistant', content: string }
+let generalChatStreaming = false;
 
 function _formatBytes(bytes) {
     const n = Number(bytes) || 0;
@@ -1475,6 +1478,142 @@ function viewDocumentFromChat(fileName, pageStart) {
 }
 
 
+async function _consumeChatStream(response, msgs, replyBubble) {
+    // GELIS36: shared SSE reader used by project chat and general chat.
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let replyText = '';
+    let streamDone = false;
+    let currentEvent = 'message';
+    let refs = [];
+    let streamError = null;
+
+    try {
+        while (!streamDone) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            const lines = buffer.split('\n');
+            buffer = lines.pop(); // Last partial line stays in buffer
+
+            for (const line of lines) {
+                if (line.startsWith('event:')) {
+                    currentEvent = line.slice(6).trim();
+                    continue;
+                }
+                if (!line.startsWith('data:')) continue;
+
+                // NO trim — preserve leading spaces (they are part of LLM word tokens)
+                const chunk = line.slice(5);
+
+                if (currentEvent === 'refs') {
+                    try { refs = JSON.parse(chunk); } catch (e) { }
+                    currentEvent = 'message';
+                    continue;
+                }
+
+                // GELIS25: rate-limit beklemesi bildirimi.
+                if (currentEvent === 'status') {
+                    let statusMessage = chunk;
+                    try {
+                        const status = JSON.parse(chunk);
+                        statusMessage = status.message || chunk;
+                    } catch (e) { }
+                    if (statusMessage && !replyText) {
+                        replyBubble.textContent = `⏳ ${statusMessage}`;
+                        msgs.scrollTop = msgs.scrollHeight;
+                    }
+                    currentEvent = 'message';
+                    continue;
+                }
+
+                // GELIS25: ayrıntılı hata + kalan bekleme süresi.
+                if (currentEvent === 'error') {
+                    let errorMessage = chunk;
+                    let retryAfter = null;
+                    try {
+                        const errorPayload = JSON.parse(chunk);
+                        errorMessage = errorPayload.error || chunk;
+                        retryAfter = errorPayload.retry_after_seconds;
+                    } catch (e) { }
+                    streamError = { message: errorMessage, retryAfter };
+                    currentEvent = 'message';
+                    continue;
+                }
+
+                if (chunk === '[DONE]') {
+                    streamDone = true;
+                    break;
+                }
+                // Unescape newlines (backend sends \n as literal \\n)
+                const token = chunk.replace(/\\n/g, '\n');
+                replyText += token;
+                replyBubble.textContent = replyText;
+                msgs.scrollTop = msgs.scrollHeight;
+            }
+        }
+    } catch (streamErr) {
+        if (!replyText) throw streamErr;
+    } finally {
+        replyBubble.classList.remove('chat-cursor');
+
+        if (streamError) {
+            const retryHint = _retryHint(streamError);
+            const errorText = `⚠️ Hata: ${streamError.message}${retryHint}`;
+            replyText = replyText ? `${replyText}\n\n${errorText}` : errorText;
+            replyBubble.textContent = replyText;
+        }
+
+        // Render Markdown after stream completes
+        if (replyText) {
+            _renderAssistantMarkdown(replyBubble, replyText);
+
+            // GELIS29: per-message Markdown download
+            const actionsEl = document.createElement('div');
+            actionsEl.className = 'chat-msg-actions';
+            const mdBtn = document.createElement('button');
+            mdBtn.type = 'button';
+            mdBtn.className = 'chat-md-btn';
+            mdBtn.textContent = '📥 MD';
+            mdBtn.title = 'Bu yanıtı Markdown olarak indir';
+            mdBtn.onclick = () => downloadMessageMarkdown(replyText, undefined, refs);
+            actionsEl.appendChild(mdBtn);
+            replyBubble.appendChild(actionsEl);
+        }
+
+        // Render reference function chips
+        if (refs.length > 0) {
+            const refsEl = document.createElement('div');
+            refsEl.className = 'chat-refs';
+            refsEl.innerHTML = '<span class="chat-refs-label">📎 Kaynaklar:</span> ' +
+                refs.map(r => {
+                    const refType = r.type || 'function';
+                    if (refType === 'document') {
+                        const label = r.name || r.file || 'Doküman';
+                        const shortName = label.split('/').pop();
+                        const location = r.location || `chunk ${Number(r.chunk_index || 0)}`;
+                        const pageStart = r.page_start || '';
+                        return `<span class="chat-ref-chip" onclick="viewDocumentFromChat(this.getAttribute('data-filename'), this.getAttribute('data-page'))" data-filename="${_escapeHtml(label)}" data-page="${pageStart}" title="${_escapeHtml(label)}\n${_escapeHtml(location)}">📄 ${_escapeHtml(shortName)} (${_escapeHtml(location)})</span>`;
+                    }
+
+                    if (refType === 'attachment') {
+                        const label = r.name || r.file || 'Dosya';
+                        return `<span class="chat-ref-chip chat-ref-attachment" title="Sohbete yüklenen dosya: ${_escapeHtml(label)}">📎 ${_escapeHtml(label)}</span>`;
+                    }
+
+                    const shortName = (r.name || '').split('.').pop();
+                    return `<span class="chat-ref-chip" onclick="viewFunctionFromChat(${r.id})" title="${_escapeHtml(r.name || '')}\n${_escapeHtml(r.file || '')}">${_escapeHtml(shortName)}</span>`;
+                }).join('');
+            msgs.appendChild(refsEl);
+            msgs.scrollTop = msgs.scrollHeight;
+        }
+    }
+
+    return { replyText, refs };
+}
+
 async function sendChatMessage() {
     if (chatStreaming) return;
     if (!currentProjectId) return;
@@ -1545,137 +1684,7 @@ async function sendChatMessage() {
         msgs.appendChild(replyBubble);
         msgs.scrollTop = msgs.scrollHeight;
 
-        // Read SSE stream
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let replyText = '';
-        let streamDone = false;
-        let currentEvent = 'message';
-        let refs = [];
-        let streamError = null;
-
-        try {
-            while (!streamDone) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
-
-                const lines = buffer.split('\n');
-                buffer = lines.pop(); // Last partial line stays in buffer
-
-                for (const line of lines) {
-                    if (line.startsWith('event:')) {
-                        currentEvent = line.slice(6).trim();
-                        continue;
-                    }
-                    if (!line.startsWith('data:')) continue;
-
-                    // NO trim — preserve leading spaces (they are part of LLM word tokens)
-                    const chunk = line.slice(5);
-
-                    if (currentEvent === 'refs') {
-                        try { refs = JSON.parse(chunk); } catch (e) { }
-                        currentEvent = 'message';
-                        continue;
-                    }
-
-                    // GELIS25: rate-limit beklemesi bildirimi.
-                    if (currentEvent === 'status') {
-                        let statusMessage = chunk;
-                        try {
-                            const status = JSON.parse(chunk);
-                            statusMessage = status.message || chunk;
-                        } catch (e) { }
-                        if (statusMessage && !replyText) {
-                            replyBubble.textContent = `⏳ ${statusMessage}`;
-                            msgs.scrollTop = msgs.scrollHeight;
-                        }
-                        currentEvent = 'message';
-                        continue;
-                    }
-
-                    // GELIS25: ayrıntılı hata + kalan bekleme süresi.
-                    if (currentEvent === 'error') {
-                        let errorMessage = chunk;
-                        let retryAfter = null;
-                        try {
-                            const errorPayload = JSON.parse(chunk);
-                            errorMessage = errorPayload.error || chunk;
-                            retryAfter = errorPayload.retry_after_seconds;
-                        } catch (e) { }
-                        streamError = { message: errorMessage, retryAfter };
-                        currentEvent = 'message';
-                        continue;
-                    }
-
-                    if (chunk === '[DONE]') {
-                        streamDone = true;
-                        break;
-                    }
-                    // Unescape newlines (backend sends \n as literal \\n)
-                    const token = chunk.replace(/\\n/g, '\n');
-                    replyText += token;
-                    replyBubble.textContent = replyText;
-                    msgs.scrollTop = msgs.scrollHeight;
-                }
-            }
-        } catch (streamErr) {
-            if (!replyText) throw streamErr;
-        } finally {
-            replyBubble.classList.remove('chat-cursor');
-
-            if (streamError) {
-                const retryHint = _retryHint(streamError);
-                const errorText = `⚠️ Hata: ${streamError.message}${retryHint}`;
-                replyText = replyText ? `${replyText}\n\n${errorText}` : errorText;
-                replyBubble.textContent = replyText;
-            }
-
-            // Render Markdown after stream completes
-            if (replyText) {
-                _renderAssistantMarkdown(replyBubble, replyText);
-
-                // GELIS29: per-message Markdown download
-                const actionsEl = document.createElement('div');
-                actionsEl.className = 'chat-msg-actions';
-                const mdBtn = document.createElement('button');
-                mdBtn.type = 'button';
-                mdBtn.className = 'chat-md-btn';
-                mdBtn.textContent = '📥 MD';
-                mdBtn.title = 'Bu yanıtı Markdown olarak indir';
-                mdBtn.onclick = () => downloadMessageMarkdown(replyText, undefined, refs);
-                actionsEl.appendChild(mdBtn);
-                replyBubble.appendChild(actionsEl);
-            }
-
-            // Render reference function chips
-            if (refs.length > 0) {
-                const refsEl = document.createElement('div');
-                refsEl.className = 'chat-refs';
-                refsEl.innerHTML = '<span class="chat-refs-label">📎 Kaynaklar:</span> ' +
-                    refs.map(r => {
-                        const refType = r.type || 'function';
-                        if (refType === 'document') {
-                            const label = r.name || r.file || 'Doküman';
-                            const shortName = label.split('/').pop();
-                            const location = r.location || `chunk ${Number(r.chunk_index || 0)}`;
-                            const pageStart = r.page_start || '';
-                            return `<span class="chat-ref-chip" onclick="viewDocumentFromChat(this.getAttribute('data-filename'), this.getAttribute('data-page'))" data-filename="${_escapeHtml(label)}" data-page="${pageStart}" title="${_escapeHtml(label)}\n${_escapeHtml(location)}">📄 ${_escapeHtml(shortName)} (${_escapeHtml(location)})</span>`;
-                        }
-
-                        if (refType === 'attachment') {
-                            const label = r.name || r.file || 'Dosya';
-                            return `<span class="chat-ref-chip chat-ref-attachment" title="Sohbete yüklenen dosya: ${_escapeHtml(label)}">📎 ${_escapeHtml(label)}</span>`;
-                        }
-
-                        const shortName = (r.name || '').split('.').pop();
-                        return `<span class="chat-ref-chip" onclick="viewFunctionFromChat(${r.id})" title="${_escapeHtml(r.name || '')}\n${_escapeHtml(r.file || '')}">${_escapeHtml(shortName)}</span>`;
-                    }).join('');
-                msgs.appendChild(refsEl);
-                msgs.scrollTop = msgs.scrollHeight;
-            }
-        }
+        const { replyText, refs } = await _consumeChatStream(response, msgs, replyBubble);
 
         // Store in history
         chatHistory.push({
@@ -1698,6 +1707,112 @@ async function sendChatMessage() {
         chatStreaming = false;
         sendBtn.disabled = false;
         sendBtn.textContent = '➤ Gönder';
+        input.focus();
+    }
+}
+
+// ============================================
+// SECTION: General Chat (GELIS36)
+// ============================================
+
+function showGeneralChat() {
+    showSection('generalChatSection');
+    const input = document.getElementById('gcInput');
+    if (input) input.focus();
+}
+
+function _appendGeneralChatBubble(role, text) {
+    const msgs = document.getElementById('gcMessages');
+    if (!msgs) return null;
+
+    const bubble = document.createElement('div');
+    bubble.className = `chat-bubble chat-bubble-${role}`;
+    bubble.textContent = text;
+    msgs.appendChild(bubble);
+    msgs.scrollTop = msgs.scrollHeight;
+    return bubble;
+}
+
+function clearGeneralChatHistory() {
+    generalChatHistory = [];
+    const msgs = document.getElementById('gcMessages');
+    if (!msgs) return;
+    msgs.innerHTML = `<div class="chat-bubble chat-bubble-assistant">Konuşma sıfırlandı. Yeni bir soru sorabilirsiniz.</div>`;
+}
+
+function handleGeneralChatKeydown(event) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendGeneralChatMessage();
+    }
+}
+
+async function sendGeneralChatMessage() {
+    if (generalChatStreaming) return;
+
+    const input = document.getElementById('gcInput');
+    const sendBtn = document.getElementById('gcSendBtn');
+    const msgs = document.getElementById('gcMessages');
+    if (!input || !msgs) return;
+
+    const text = input.value.trim();
+    if (!text) return;
+
+    input.value = '';
+    generalChatStreaming = true;
+    if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.textContent = '⏳';
+    }
+
+    _appendGeneralChatBubble('user', text);
+
+    const typingEl = document.createElement('div');
+    typingEl.className = 'chat-bubble chat-bubble-assistant chat-typing';
+    typingEl.innerHTML = '<span></span><span></span><span></span>';
+    msgs.appendChild(typingEl);
+    msgs.scrollTop = msgs.scrollHeight;
+
+    const historySlice = generalChatHistory.slice(-8);
+
+    try {
+        const response = await fetch(`${API_URL}/chat/general`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                message: text,
+                history: historySlice.map(h => ({ role: h.role, content: h.content }))
+            })
+        });
+
+        if (!response.ok) {
+            const err = await response.json().catch(() => ({ error: response.statusText }));
+            typingEl.remove();
+            _appendGeneralChatBubble('assistant', `⚠️ Hata: ${err.error || 'Sunucu hatası'}`);
+            return;
+        }
+
+        typingEl.remove();
+        const replyBubble = document.createElement('div');
+        replyBubble.className = 'chat-bubble chat-bubble-assistant chat-cursor';
+        replyBubble.textContent = '';
+        msgs.appendChild(replyBubble);
+        msgs.scrollTop = msgs.scrollHeight;
+
+        const { replyText, refs } = await _consumeChatStream(response, msgs, replyBubble);
+
+        generalChatHistory.push({ role: 'user', content: text, ts: Date.now() });
+        generalChatHistory.push({ role: 'assistant', content: replyText, ts: Date.now(), refs: refs });
+
+    } catch (err) {
+        typingEl.remove();
+        _appendGeneralChatBubble('assistant', `⚠️ Bağlantı hatası: ${err.message}`);
+    } finally {
+        generalChatStreaming = false;
+        if (sendBtn) {
+            sendBtn.disabled = false;
+            sendBtn.textContent = '➤ Gönder';
+        }
         input.focus();
     }
 }
