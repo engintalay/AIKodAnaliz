@@ -391,7 +391,7 @@ function renderProjects() {
 
         card.innerHTML = `
             <div class="project-card-accent" style="background:linear-gradient(90deg, ${rateColor(aiPct)} 0 33.33%, ${rateColor(ragPct)} 33.33% 66.66%, ${rateColor(embPct)} 66.66% 100%);"></div>
-            <h3>${project.name}</h3>
+            <h3>${project.name}${project.team_name ? ` <span class="team-badge" style="font-size:11px; font-weight:500; background:#eef4ff; color:#2c5aa0; border-radius:10px; padding:2px 8px; vertical-align:middle;">👥 ${project.team_name}</span>` : ''}</h3>
             <p>${project.description || 'Açıklama yok'}</p>
             <div class="project-metrics">
                 ${metricRow('AI', aiPct, rateColor(aiPct))}
@@ -5503,12 +5503,18 @@ function checkSession() {
         if (mainContent) mainContent.style.display = 'block';
         document.getElementById('userInfo').textContent = `👤 ${currentUser.username} (${currentUser.role})`;
 
+        // GELIS42: aktif organizasyon bilgisi + secici
+        if (typeof loadOrgContext === 'function') loadOrgContext();
+
         // Show admin/developer links based on role
         const adminLink = document.getElementById('adminLink');
         const permissionsLink = document.getElementById('permissionsLink');
         const uploadLink = document.getElementById('uploadLink');
+        const teamsLink = document.getElementById('teamsLink');
 
-        if (currentUser.role === 'admin') {
+        if (teamsLink) teamsLink.style.display = 'inline-block';
+
+        if (currentUser.role === 'admin' || currentUser.is_superadmin) {
             if (adminLink) adminLink.style.display = 'inline-block';
             if (permissionsLink) permissionsLink.style.display = 'inline-block';
             if (uploadLink) uploadLink.style.display = 'inline-block';

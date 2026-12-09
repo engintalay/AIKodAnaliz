@@ -18,6 +18,7 @@ from backend.permission_manager import (
     get_user_team_role, get_user_team_ids,
 )
 from backend.logger import log_audit
+from backend.password_utils import hash_password
 
 org_bp = Blueprint('org', __name__, url_prefix='/api/orgs')
 team_bp = Blueprint('team', __name__, url_prefix='/api/teams')
@@ -440,12 +441,36 @@ def accept_invitation():
     if not target and inv.get('email'):
         r = db.execute_query('SELECT id FROM users WHERE email = ?', [inv['email']])
         target = r[0]['id'] if r else None
+
+    # GELIS42: davetli kullanıcı yoksa hesabı davet üzerinden oluştur.
     if not target:
-        return jsonify({'error': 'Davetli kullanıcı bulunamadı; önce hesap oluşturulmalı'}), 404
+        username = (data.get('username') or inv.get('username') or '').strip()
+        password = data.get('password') or ''
+        if not username and inv.get('email'):
+            username = inv['email'].split('@')[0]
+        if not username or not password:
+            return jsonify({
+                'error': 'Hesap bulunamadı; kullanıcı adı ve parola gerekli',
+                'needs_account': True,
+                'suggested_username': username or None,
+            }), 400
+        if db.execute_query('SELECT id FROM users WHERE username = ?', [username]):
+            return jsonify({'error': 'Bu kullanıcı adı zaten alınmış'}), 409
+        role = inv.get('role') if inv.get('role') in ('admin', 'developer', 'analyzer') else 'analyzer'
+        target = db.execute_insert(
+            'INSERT INTO users (username, password, role, email, org_id) VALUES (?, ?, ?, ?, ?)',
+            (username, hash_password(password), role, inv.get('email'), inv['org_id'])
+        )
+        db.execute_insert(
+            'INSERT INTO user_settings (user_id, theme, notifications_enabled, items_per_page) VALUES (?, ?, ?, ?)',
+            (target, 'light', 1, 20)
+        )
+
     db.execute_update('UPDATE users SET org_id = ? WHERE id = ?', [inv['org_id'], target])
+    org_role = 'admin' if inv.get('role') == 'admin' else 'member'
     db.execute_insert(
         'INSERT OR IGNORE INTO user_organizations (user_id, org_id, org_role) VALUES (?, ?, ?)',
-        (target, inv['org_id'], 'member')
+        (target, inv['org_id'], org_role)
     )
     if inv.get('team_id'):
         db.execute_insert(

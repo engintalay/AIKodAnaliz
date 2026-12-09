@@ -1,6 +1,6 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
-> **Durum (Aralık 2026):** 56 madde tamamlandı, 3 açık madde (GELIS42–GELIS44).
+> **Durum (Aralık 2026):** 57 madde tamamlandı, 2 açık madde (GELIS43–GELIS44).
 > Tüm maddeler kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
 > Açık madde işareti: ❌, tamamlanan: ✅.
 
@@ -24,9 +24,10 @@
   `backend/notifications/mattermost.py`; davet/parola linki Mattermost DM ile
   gönderilir, yapılandırma yoksa link API yanıtında döner. Self-registration anahtarı,
   oturum listeleme/iptal, profil.
-- [❌] **GELIS42:** Web arayüzü. Navbar org bilgisi/süper admin org seçici,
+- [✅] **GELIS42:** Web arayüzü. Navbar org bilgisi/süper admin org seçici,
   Ekipler paneli, davet modalı, proje kartlarında ekip rozeti, admin panelinde
-  org/ekip/davet sekmeleri, izinler panelinde ekip görünümü.
+  org/ekip/davet sekmeleri, izinler panelinde ekip görünümü. Davet kabul sayfası
+  (`/invite?token=...`) ve hesap oluşturma akışı.
 - [❌] **GELIS43:** Eşzamanlı çalışma. `projects.version` optimistic locking
   (çakışmada 409), `project_locks` acquire/release/heartbeat, SSE presence
   ("X düzenliyor"), frontend kilit bandı + çakışma modalı.

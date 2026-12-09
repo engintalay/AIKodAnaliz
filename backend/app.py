@@ -89,6 +89,11 @@ def index():
 def test_dashboard():
     return send_from_directory(FRONTEND_DIR, 'test-dashboard.html')
 
+@app.route('/invite')
+def invite_page():
+    # GELIS42: davet linki ayni SPA'yi acar; token JS tarafinda islenir.
+    return send_from_directory(FRONTEND_DIR, 'index.html')
+
 @app.route('/static/css/<path:filename>')
 def send_css(filename):
     from flask import make_response

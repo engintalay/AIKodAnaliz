@@ -42,6 +42,22 @@ class TestAuthRoutes(unittest.TestCase):
             )
             self.assertEqual(resp.status_code, 403)
 
+    def test_invite_page_served(self):
+        resp = self.client.get('/invite?token=abc')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b'inviteSection', resp.data)
+
+    def test_invitation_accept_requires_token(self):
+        resp = self.client.post('/api/invitations/accept', json={})
+        self.assertEqual(resp.status_code, 400)
+
+    def test_invitation_accept_invalid_token(self):
+        resp = self.client.post(
+            '/api/invitations/accept',
+            json={'token': 'no-such-token-xyz'},
+        )
+        self.assertEqual(resp.status_code, 404)
+
 
 if __name__ == '__main__':
     unittest.main()

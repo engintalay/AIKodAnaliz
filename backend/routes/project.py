@@ -61,6 +61,16 @@ def list_projects():
         for row in projects:
             proj = dict(row)
 
+            # GELIS42: proje kartinda ekip rozeti icin ekip adi
+            if proj.get('team_id'):
+                try:
+                    t = db.execute_query('SELECT name FROM teams WHERE id = ?', (proj['team_id'],))
+                    proj['team_name'] = t[0]['name'] if t else None
+                except Exception:
+                    proj['team_name'] = None
+            else:
+                proj['team_name'] = None
+
             # RAG / AI analysis metrics
             status = RagIndex.get_build_status(proj['id'])
             total_funcs = status.get('total_functions', 0) or 0
@@ -119,14 +129,28 @@ def update_project(project_id):
     """Update project details (like description)"""
     try:
         data = request.json
-        if not data or 'description' not in data:
-            return jsonify({'error': 'Description is required'}), 400
-            
-        description = data['description']
-        
+        if not data or ('description' not in data and 'team_id' not in data):
+            return jsonify({'error': 'description veya team_id gerekli'}), 400
+
+        fields, params = [], []
+        if 'description' in data:
+            fields.append('description = ?'); params.append(data['description'])
+        if 'team_id' in data:
+            team_id = data['team_id']
+            if team_id:
+                # GELIS42: ekip, projenin organizasyonuna ait olmali
+                proj_org = db.execute_query('SELECT org_id FROM projects WHERE id = ?', (project_id,))
+                team = db.execute_query('SELECT org_id FROM teams WHERE id = ?', (team_id,))
+                if not team:
+                    return jsonify({'error': 'Ekip bulunamadı'}), 404
+                if proj_org and team[0]['org_id'] != proj_org[0]['org_id']:
+                    return jsonify({'error': 'Ekip farklı organizasyonda'}), 400
+            fields.append('team_id = ?'); params.append(team_id or None)
+        params.append(project_id)
+
         db.execute_update(
-            'UPDATE projects SET description = ? WHERE id = ?',
-            (description, project_id)
+            f'UPDATE projects SET {", ".join(fields)} WHERE id = ?',
+            params
         )
         
         # Fetch updated record
@@ -134,9 +158,9 @@ def update_project(project_id):
         if not row:
             return jsonify({'error': 'Project not found after update'}), 404
             
-        logger.info(f"Updated project description for project_id={project_id}")
+        logger.info(f"Updated project for project_id={project_id}")
         user = get_user_from_session()
-        log_audit(user, 'project_update', 'project', project_id, details=f'description updated', request=request)
+        log_audit(user, 'project_update', 'project', project_id, details=f'fields={list(data.keys())}', request=request)
         return jsonify(dict(row[0])), 200
         
     except Exception as e:
