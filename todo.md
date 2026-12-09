@@ -1,5 +1,9 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
+> **Durum (Aralık 2026):** 50 madde tamamlandı, 1 açık madde (DZT-18). Tüm maddeler
+> kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
+> Açık madde işareti: ❌, tamamlanan: ✅.
+
 ## 🛠️ Düzeltmeler (DZT)
 - [✅] **DZT-1:** Genel hata düzeltmeleri - 1 
 - [✅] **DZT-2:** Kullanıcı yetkilerinin düzeltilmesi. Geliştirici rolü ve Anazlici rollerindeki kısıtların uygulanması. 
@@ -9,6 +13,7 @@
 - [✅] **DZT-6:** Fonksiyonlar ayrı ayrı analiz ediliyor. Tüm classın tekrar analiz edilmesi gerekir mi? Class içindeki fonksiyonların toptan analizi bekli olabilir ama gereksiz gibi duruyor. 
 - [✅] **DZT-7:** Export ederken fonksiyon bağları taşınmışyor. Tekrar analiz yap dendiğinde de AI yorumları siliniyor. 
 - [✅] **DZT-8:** Sohbet alanının daha okunaklı hale getirilmesi. AI cevabının formatlamasını düzeltilmesi. Paragraf paragraf gösterilmesinin sağlanması. Tüm ekranı kaplayacak şekilde seçeneklerin sunulması.
+- [❌] **DZT-18:** `frontend/js/main.js` içindeki `addMark()` fonksiyonu işaret eklerken `function_id: 1` ve `user_id: 1` değerlerini sabit gönderiyor (`// TODO: Get actual function ID`). Sonuç: işaretler her zaman 1 numaralı fonksiyona ve 1 numaralı kullanıcıya bağlanıyor. Düzeltme: `function_id` seçili fonksiyondan (fonksiyon modalı / seçili satır) alınmalı, `user_id` oturumdaki kullanıcıdan (`currentUser.id`) alınmalı; `backend/routes/user.py:add_mark` da `user_id`'yi istemciden almak yerine oturumdan okumalı. Test: işaret ekleme ucunun doğru `function_id`/`user_id` ile kayıt oluşturduğunu doğrulayan birim test.
 
 ## ✨ Geliştirmeler (GELIS)
 - [✅] **GELIS1:** Input box'ların düzeltilmesi. Görsel olarak daha uyumlu modern bir tarza çevrilmesi.
