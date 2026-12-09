@@ -4,7 +4,7 @@ from flask import Blueprint, request, jsonify
 from backend.database import db
 from backend.rag_index import RagIndex
 from backend.permission_manager import (
-    get_user_from_session, check_project_access, get_user_projects,
+    get_user_from_session, check_project_access, get_user_projects, login_required,
 )
 from backend.logger import logger
 
@@ -50,6 +50,33 @@ def search_project(project_id):
         if project_id not in project_ids:
             project_ids.append(project_id)
 
+    return jsonify(_run_search(project_id, query, project_ids, include_source)), 200
+
+
+@bp.route('/general/search', methods=['GET'])
+@login_required
+def search_general():
+    """GELIS38: RAG search across every project the user can read.
+
+    Used by the general chat's RAG panel. Mirrors the project search response
+    shape so the frontend can reuse the same rendering logic.
+    """
+    query = request.args.get('q', '').strip()
+    if not query:
+        return jsonify({'error': 'Sorgu boş olamaz'}), 400
+
+    user = get_user_from_session()
+    scope = [p['id'] for p in get_user_projects(user['id'])] if user else []
+    if not scope:
+        return jsonify({'error': 'Erişilebilir proje bulunamadı'}), 400
+
+    include_source = request.args.get('include_source', '1').lower() in ('1', 'true', 'yes', 'on')
+    return jsonify(_run_search(scope[0], query, scope, include_source)), 200
+
+
+def _run_search(project_id: int, query: str, project_ids: list[int] | None,
+                include_source: bool) -> dict:
+    """Shared hybrid search used by project and general RAG endpoints."""
     function_results = RagIndex.search(project_id, query, limit=15, project_ids=project_ids)
     for item in function_results:
         item['result_type'] = 'function'
@@ -114,11 +141,11 @@ def search_project(project_id):
     best_score = 0.0
     if results:
         best_score = max(0.0, max((r.get('score') or 0.0) for r in results))
-    return jsonify({
+    return {
         'results': results,
         'best_score': best_score,
         'confidence': best_score,
-    }), 200
+    }
 
 
 @bp.route('/project/<int:project_id>/build', methods=['POST'])

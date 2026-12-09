@@ -626,6 +626,14 @@ let chatUploading = false;
 // GELIS36: general chat across all accessible projects
 let generalChatHistory = [];  // { role: 'user'|'assistant', content: string }
 let generalChatStreaming = false;
+// GELIS38: general chat parity with the project chat
+let generalChatAttachments = [];   // { id, name, size, chars }
+let generalChatUploading = false;
+let gcRagSearchResults = [];
+let gcRagSearchBestScore = 0;
+let gcRagSelectedFunctionIds = new Set();
+let gcRagSelectedDocumentKeys = new Set();
+let gcChatExpanded = false;
 
 function _formatBytes(bytes) {
     const n = Number(bytes) || 0;
@@ -762,6 +770,133 @@ async function clearChatAttachments() {
 }
 
 // ------------------------------------------------------------------
+// GELIS38: General chat attachments (project_id = 0 on the backend)
+// ------------------------------------------------------------------
+
+function triggerGeneralChatFileUpload() {
+    const input = document.getElementById('gcFileInput');
+    if (input) {
+        input.value = '';
+        input.click();
+    }
+}
+
+async function handleGeneralChatFileSelect(event) {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+    await uploadGeneralChatFiles(files);
+    event.target.value = '';
+}
+
+async function uploadGeneralChatFiles(files) {
+    if (generalChatUploading) return;
+
+    generalChatUploading = true;
+    const attachBtn = document.getElementById('gcAttachBtn');
+    if (attachBtn) {
+        attachBtn.disabled = true;
+        attachBtn.textContent = '⏳ Yükleniyor...';
+    }
+
+    try {
+        const formData = new FormData();
+        files.forEach(file => formData.append('files', file, file.name));
+
+        const response = await fetch(`${API_URL}/chat/general/attachments`, {
+            method: 'POST',
+            body: formData
+        });
+
+        if (!response.ok) {
+            const err = await response.json().catch(() => ({ error: response.statusText }));
+            throw new Error(err.error || 'Dosya yüklenemedi');
+        }
+
+        const data = await response.json();
+        const results = data.attachments || [];
+        const errors = [];
+
+        results.forEach(item => {
+            if (item.error) {
+                errors.push(`${item.name}: ${item.error}`);
+                return;
+            }
+            if (!generalChatAttachments.some(a => a.id === item.id)) {
+                generalChatAttachments.push(item);
+            }
+        });
+
+        renderGeneralChatAttachments();
+
+        if (errors.length) {
+            showError('Bazı Dosyalar Yüklenemedi', errors.join('\n'));
+        }
+        if (results.some(item => item.id)) {
+            showSuccess('Dosya Eklendi', 'Dosya(lar) bu sohbete eklendi. Projeye eklenmedi.');
+        }
+    } catch (error) {
+        showError('Dosya Yükleme Hatası', error.message);
+    } finally {
+        generalChatUploading = false;
+        if (attachBtn) {
+            attachBtn.disabled = false;
+            attachBtn.textContent = '📄 Dosya Ekle';
+        }
+    }
+}
+
+function renderGeneralChatAttachments() {
+    const container = document.getElementById('gcAttachments');
+    if (!container) return;
+
+    if (!generalChatAttachments.length) {
+        container.style.display = 'none';
+        container.innerHTML = '';
+        return;
+    }
+
+    container.style.display = 'flex';
+    container.innerHTML = generalChatAttachments.map(item => `
+        <span class="chat-attachment-chip" title="${_escapeHtml(item.name)} — ${_formatBytes(item.size)}">
+            📄 ${_escapeHtml(item.name)}
+            <span class="chat-attachment-size">${_formatBytes(item.size)}</span>
+            <button type="button" class="chat-attachment-remove"
+                onclick="removeGeneralChatAttachment('${item.id}')" title="Dosyayı kaldır">✕</button>
+        </span>
+    `).join('');
+}
+
+async function removeGeneralChatAttachment(attachmentId) {
+    if (!attachmentId) return;
+
+    generalChatAttachments = generalChatAttachments.filter(a => a.id !== attachmentId);
+    renderGeneralChatAttachments();
+
+    try {
+        await fetch(`${API_URL}/chat/general/attachments/${attachmentId}`, {
+            method: 'DELETE'
+        });
+    } catch (error) {
+        console.warn('Attachment delete failed:', error);
+    }
+}
+
+async function clearGeneralChatAttachments() {
+    const hadAttachments = generalChatAttachments.length > 0;
+    generalChatAttachments = [];
+    renderGeneralChatAttachments();
+
+    if (!hadAttachments) return;
+    try {
+        await fetch(`${API_URL}/chat/general/attachments/clear`, {
+            method: 'POST'
+        });
+    } catch (error) {
+        console.warn('Attachment clear failed:', error);
+    }
+}
+
+// ------------------------------------------------------------------
 // GELIS29: Markdown export helpers
 // ------------------------------------------------------------------
 
@@ -862,10 +997,11 @@ async function _fetchFunctionSources(ids) {
     }
 }
 
-function _documentLink(name) {
+function _documentLink(name, projectId) {
     const base = String(name || '').split('/').pop();
-    if (!currentProjectId || !base) return '';
-    return `${API_URL}/projects/${currentProjectId}/docs/file/${encodeURIComponent(base)}`;
+    const pid = projectId == null ? currentProjectId : projectId;
+    if (!pid || !base) return '';
+    return `${API_URL}/projects/${pid}/docs/file/${encodeURIComponent(base)}`;
 }
 
 async function _buildReferencesSection(refsList) {
@@ -882,7 +1018,8 @@ async function _buildReferencesSection(refsList) {
             const key = `${ref.id || ''}|${name}|${ref.file || ''}`;
             if (!functions.has(key)) functions.set(key, ref);
         } else if (kind === 'document') {
-            if (!documents.has(name)) documents.set(name, ref);
+            const docKey = `${ref.project_id == null ? '' : ref.project_id}|${name}`;
+            if (!documents.has(docKey)) documents.set(docKey, ref);
         } else if (!attachments.has(name)) {
             attachments.set(name, ref);
         }
@@ -953,10 +1090,11 @@ async function _buildReferencesSection(refsList) {
     if (documents.size) {
         lines.push('### Dokümanlar');
         lines.push('');
-        [...documents.keys()]
-            .sort((a, b) => a.localeCompare(b, 'tr'))
-            .forEach(name => {
-                const url = _documentLink(name);
+        [...documents.entries()]
+            .sort((a, b) => String(a[1].name || a[1].file || '').localeCompare(String(b[1].name || b[1].file || ''), 'tr'))
+            .forEach(([, ref]) => {
+                const name = ref.name || ref.file || '';
+                const url = _documentLink(name, ref.project_id);
                 lines.push(url ? `- [\`${name}\`](${url})` : `- \`${name}\``);
             });
         lines.push('');
@@ -1420,7 +1558,12 @@ function clearChatHistory() {
     msgs.innerHTML = `<div class="chat-bubble chat-bubble-assistant">Konuşma sıfırlandı. Yeni bir soru sorabilirsiniz.</div>`;
 }
 
-function viewFunctionFromChat(functionId) {
+async function viewFunctionFromChat(functionId, projectId) {
+    // GELIS38: general chat refs may point at another project; load it first.
+    if (projectId != null && Number(projectId) !== Number(currentProjectId)) {
+        await viewProject(Number(projectId));
+    }
+
     // Switch to Functions tab
     switchTab('functions');
 
@@ -1468,9 +1611,10 @@ function viewFunctionFromChat(functionId) {
     setTimeout(() => tryScroll(10), 200);
 }
 
-function viewDocumentFromChat(fileName, pageStart) {
-    if (!currentProjectId) return;
-    let url = `${API_URL}/projects/${currentProjectId}/docs/file/${encodeURIComponent(fileName)}`;
+function viewDocumentFromChat(fileName, pageStart, projectId) {
+    const pid = projectId == null ? currentProjectId : projectId;
+    if (!pid) return;
+    let url = `${API_URL}/projects/${pid}/docs/file/${encodeURIComponent(fileName)}`;
     if (fileName.toLowerCase().endsWith('.pdf') && pageStart) {
         url += `#page=${pageStart}`;
     }
@@ -1595,7 +1739,7 @@ async function _consumeChatStream(response, msgs, replyBubble) {
                         const shortName = label.split('/').pop();
                         const location = r.location || `chunk ${Number(r.chunk_index || 0)}`;
                         const pageStart = r.page_start || '';
-                        return `<span class="chat-ref-chip" onclick="viewDocumentFromChat(this.getAttribute('data-filename'), this.getAttribute('data-page'))" data-filename="${_escapeHtml(label)}" data-page="${pageStart}" title="${_escapeHtml(label)}\n${_escapeHtml(location)}">📄 ${_escapeHtml(shortName)} (${_escapeHtml(location)})</span>`;
+                        return `<span class="chat-ref-chip" onclick="viewDocumentFromChat(this.getAttribute('data-filename'), this.getAttribute('data-page'), this.getAttribute('data-project'))" data-filename="${_escapeHtml(label)}" data-page="${pageStart}" data-project="${r.project_id == null ? '' : Number(r.project_id)}" title="${_escapeHtml(label)}\n${_escapeHtml(location)}">📄 ${_escapeHtml(shortName)} (${_escapeHtml(location)})</span>`;
                     }
 
                     if (refType === 'attachment') {
@@ -1604,7 +1748,7 @@ async function _consumeChatStream(response, msgs, replyBubble) {
                     }
 
                     const shortName = (r.name || '').split('.').pop();
-                    return `<span class="chat-ref-chip" onclick="viewFunctionFromChat(${r.id})" title="${_escapeHtml(r.name || '')}\n${_escapeHtml(r.file || '')}">${_escapeHtml(shortName)}</span>`;
+                    return `<span class="chat-ref-chip" onclick="viewFunctionFromChat(${r.id}, ${r.project_id == null ? 'null' : Number(r.project_id)})" title="${_escapeHtml(r.name || '')}\n${_escapeHtml(r.file || '')}">${_escapeHtml(shortName)}</span>`;
                 }).join('');
             msgs.appendChild(refsEl);
             msgs.scrollTop = msgs.scrollHeight;
@@ -1735,6 +1879,8 @@ function _appendGeneralChatBubble(role, text) {
 
 function clearGeneralChatHistory() {
     generalChatHistory = [];
+    clearGeneralChatAttachments();
+    clearGeneralRagSearchResults();
     const msgs = document.getElementById('gcMessages');
     if (!msgs) return;
     msgs.innerHTML = `<div class="chat-bubble chat-bubble-assistant">Konuşma sıfırlandı. Yeni bir soru sorabilirsiniz.</div>`;
@@ -1774,15 +1920,29 @@ async function sendGeneralChatMessage() {
     msgs.scrollTop = msgs.scrollHeight;
 
     const historySlice = generalChatHistory.slice(-8);
+    const attachmentsForMessage = generalChatAttachments.map(a => ({ id: a.id, name: a.name, size: a.size }));
 
     try {
+        const payload = {
+            message: text,
+            history: historySlice.map(h => ({ role: h.role, content: h.content }))
+        };
+        if (attachmentsForMessage.length > 0) {
+            payload.attachments = attachmentsForMessage.map(a => a.id);
+        }
+        if (gcRagSelectedFunctionIds.size > 0) {
+            payload.context_function_ids = Array.from(gcRagSelectedFunctionIds);
+        }
+        if (gcRagSelectedDocumentKeys.size > 0) {
+            payload.context_documents = Array.from(gcRagSelectedDocumentKeys)
+                .map(_docSelectionFromKey)
+                .filter(Boolean);
+        }
+
         const response = await fetch(`${API_URL}/chat/general`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                message: text,
-                history: historySlice.map(h => ({ role: h.role, content: h.content }))
-            })
+            body: JSON.stringify(payload)
         });
 
         if (!response.ok) {
@@ -1801,7 +1961,12 @@ async function sendGeneralChatMessage() {
 
         const { replyText, refs } = await _consumeChatStream(response, msgs, replyBubble);
 
-        generalChatHistory.push({ role: 'user', content: text, ts: Date.now() });
+        generalChatHistory.push({
+            role: 'user',
+            content: text,
+            ts: Date.now(),
+            attachments: attachmentsForMessage
+        });
         generalChatHistory.push({ role: 'assistant', content: replyText, ts: Date.now(), refs: refs });
 
     } catch (err) {
@@ -1816,6 +1981,296 @@ async function sendGeneralChatMessage() {
         input.focus();
     }
 }
+
+// ------------------------------------------------------------------
+// GELIS38: General chat RAG search (all accessible projects)
+// ------------------------------------------------------------------
+
+function runGeneralRagSearch() {
+    const input = document.getElementById('gcRagSearchInput');
+    const query = input ? input.value.trim() : '';
+    if (!query) return;
+
+    const resultsContainer = document.getElementById('gcRagSearchResults');
+    const resultsList = document.getElementById('gcRagSearchResultsList');
+    if (!resultsContainer || !resultsList) return;
+
+    resultsContainer.style.display = 'block';
+    resultsList.innerHTML = '<div style="opacity:.7; font-size:13px;">Aranıyor...</div>';
+
+    gcRagSelectedFunctionIds.clear();
+    gcRagSelectedDocumentKeys.clear();
+
+    fetch(`${API_URL}/rag/general/search?q=${encodeURIComponent(query)}&include_source=1`)
+        .then(res => res.json())
+        .then(data => {
+            if (!data.results) {
+                resultsList.innerHTML = '<div style="color:#c0392b;">Arama sonucu alınamadı.</div>';
+                return;
+            }
+            gcRagSearchResults = data.results;
+            gcRagSearchBestScore = Number(data.best_score || 0);
+            renderGeneralRagSearchResults();
+        })
+        .catch(err => {
+            resultsList.innerHTML = `<div style="color:#c0392b;">Hata: ${err.message}</div>`;
+        });
+}
+
+function clearGeneralRagSearchResults() {
+    gcRagSearchResults = [];
+    gcRagSearchBestScore = 0;
+    gcRagSelectedFunctionIds.clear();
+    gcRagSelectedDocumentKeys.clear();
+    const resultsContainer = document.getElementById('gcRagSearchResults');
+    const resultsList = document.getElementById('gcRagSearchResultsList');
+    if (resultsContainer) resultsContainer.style.display = 'none';
+    if (resultsList) resultsList.innerHTML = '';
+}
+
+function clearGeneralRagSelection() {
+    gcRagSelectedFunctionIds.clear();
+    gcRagSelectedDocumentKeys.clear();
+    renderGeneralRagSearchResults();
+}
+
+function selectAllGeneralRagResults() {
+    gcRagSearchResults.forEach(r => {
+        const isDoc = (r && (r.result_type || 'function') === 'document');
+        if (r && r.id && !isDoc) {
+            gcRagSelectedFunctionIds.add(r.id);
+        }
+        if (r && isDoc) {
+            gcRagSelectedDocumentKeys.add(_docSelectionKey(r.file_name || '', r.doc_chunk_index || 0, r.project_id));
+        }
+    });
+    renderGeneralRagSearchResults();
+}
+
+function toggleGeneralRagSelection(functionId) {
+    if (gcRagSelectedFunctionIds.has(functionId)) {
+        gcRagSelectedFunctionIds.delete(functionId);
+    } else {
+        gcRagSelectedFunctionIds.add(functionId);
+    }
+    renderGeneralRagSearchResults();
+}
+
+function toggleGeneralRagDocSelection(fileName, chunkIndex, projectId) {
+    const key = _docSelectionKey(fileName, chunkIndex, projectId);
+    if (gcRagSelectedDocumentKeys.has(key)) {
+        gcRagSelectedDocumentKeys.delete(key);
+    } else {
+        gcRagSelectedDocumentKeys.add(key);
+    }
+    renderGeneralRagSearchResults();
+}
+
+function renderGeneralRagSearchResults() {
+    const resultsList = document.getElementById('gcRagSearchResultsList');
+    if (!resultsList) return;
+
+    if (!gcRagSearchResults || gcRagSearchResults.length === 0) {
+        resultsList.innerHTML = '<div style="opacity:.7; font-size:13px;">Sonuç bulunamadı.</div>';
+        return;
+    }
+
+    const bestScore = gcRagSearchBestScore || Math.max(...gcRagSearchResults.map(r => Number(r.score) || 0));
+    const lowConfidence = bestScore < 0.25;
+
+    resultsList.innerHTML = (lowConfidence ?
+        '<div style="color:#c0392b; margin-bottom:8px; font-size:13px;">Bu arama için yeterli bağlam bulunamadı. Lütfen daha genel ya da farklı bir arama yapın.</div>' :
+        '') +
+        gcRagSearchResults.map(r => {
+            const resultType = r.result_type || 'function';
+            const isDoc = resultType === 'document';
+            const isSource = resultType === 'source_file';
+            const qualified = r.class_name ? `${r.class_name}.${r.function_name}` : r.function_name;
+            const selected = !!r.id && gcRagSelectedFunctionIds.has(r.id);
+            const docSelected = isDoc && gcRagSelectedDocumentKeys.has(_docSelectionKey(r.file_name || '', r.doc_chunk_index || 0, r.project_id));
+            const score = r.score != null ? ` (score: ${Number(r.score).toFixed(3)})` : '';
+            const projectLabel = r.project_name
+                ? `<span class="rag-project-badge" title="Proje">📁 ${r.project_name}</span>`
+                : '';
+            const typeLabel = isSource
+                ? '<span class="rag-type-badge">kaynak dosya</span>'
+                : (isDoc ? '<span class="rag-type-badge">doküman</span>' : '');
+            let actionBtn = '';
+            if (isDoc) {
+                actionBtn = `<button class="btn btn-sm" onclick='toggleGeneralRagDocSelection(${JSON.stringify(r.file_name || '')}, ${Number(r.doc_chunk_index || 0)}, ${r.project_id == null ? 'null' : Number(r.project_id)})'>${docSelected ? '✓ Seçili Dok.' : 'Dokümanı Seç'}</button>`;
+            } else if (!isSource && r.id) {
+                actionBtn = `<button class="btn btn-sm" onclick="toggleGeneralRagSelection(${r.id})">${selected ? '✓ Seçili' : 'Seç'}</button>`;
+            }
+            return `
+                <div class="rag-result-item">
+                    <div class="rag-result-meta">
+                        <div><strong>${qualified}</strong>${score} ${projectLabel} ${typeLabel}</div>
+                        ${actionBtn}
+                    </div>
+                    <p style="margin:4px 0 0 0;" title="${r.file_name || ''}">Dosya: ${r.file_name || 'bilinmiyor'}</p>
+                    ${r.ai_summary ? `<p style="margin:4px 0 0 0; color:#555;">${isSource ? 'Kod' : 'Özet'}: ${r.ai_summary}</p>` : ''}
+                </div>
+            `;
+        }).join('');
+}
+
+function askAiWithGeneralRagSelection() {
+    if (!gcRagSelectedFunctionIds.size && !gcRagSelectedDocumentKeys.size) {
+        showError('Seçim Yok', 'Önce en az bir fonksiyon veya doküman sonucu seçin.');
+        return;
+    }
+
+    const input = document.getElementById('gcInput');
+
+    const selectedNames = Array.from(gcRagSelectedFunctionIds).map(id => {
+        const r = gcRagSearchResults.find(x => x.id === id);
+        if (!r) return null;
+        return r.class_name ? `${r.class_name}.${r.function_name}` : r.function_name;
+    }).filter(Boolean);
+
+    const selectedDocs = Array.from(gcRagSelectedDocumentKeys)
+        .map(_docSelectionFromKey)
+        .filter(Boolean)
+        .map(d => d.file_name);
+
+    if (input && !input.value.trim()) {
+        const parts = [];
+        if (selectedNames.length > 0) {
+            parts.push(`fonksiyonlar: ${selectedNames.join(', ')}`);
+        }
+        if (selectedDocs.length > 0) {
+            parts.push(`dokümanlar: ${selectedDocs.join(', ')}`);
+        }
+        input.value = parts.length > 0
+            ? `Bu seçilen kaynaklara göre açıkla: ${parts.join(' | ')}`
+            : 'Bu seçilen kaynaklar hakkında ne söyleyebilirsin?';
+    }
+
+    sendGeneralChatMessage();
+}
+
+// ------------------------------------------------------------------
+// GELIS38: General chat Markdown export
+// ------------------------------------------------------------------
+
+async function downloadGeneralChatMarkdown() {
+    if (!generalChatHistory.length) {
+        showError('Boş Sohbet', 'İndirilecek sohbet geçmişi yok.');
+        return;
+    }
+
+    const lines = [];
+    lines.push('# Sohbet Geçmişi – Tüm Projeler');
+    lines.push('');
+    lines.push(`> Dışa aktarma: ${new Date().toLocaleString('tr-TR')}`);
+    lines.push('');
+
+    if (generalChatAttachments.length) {
+        lines.push('## Bu Sohbete Yüklenen Dosyalar');
+        lines.push('');
+        generalChatAttachments.forEach(item => {
+            lines.push(`- \`${item.name}\` (${_formatBytes(item.size)})`);
+        });
+        lines.push('');
+    }
+
+    generalChatHistory.forEach((msg, idx) => {
+        const isUser = msg.role === 'user';
+        const ts = _markdownTimestamp(msg.ts);
+        lines.push(`## ${isUser ? '👤 Kullanıcı' : '🤖 Asistan'}${ts ? ` — ${ts}` : ''}`);
+        lines.push('');
+
+        if (msg.attachments && msg.attachments.length) {
+            lines.push(`**Ekli dosyalar:** ${msg.attachments.map(a => `\`${a.name}\``).join(', ')}`);
+            lines.push('');
+        }
+
+        lines.push(String(msg.content || '').trim());
+        lines.push('');
+
+        if (msg.refs && msg.refs.length) {
+            const refNames = msg.refs
+                .map(r => r.name || r.file || '')
+                .filter(Boolean)
+                .map(name => `\`${name}\``);
+            if (refNames.length) {
+                lines.push(`**Kaynaklar:** ${refNames.join(', ')}`);
+                lines.push('');
+            }
+        }
+
+        if (idx < generalChatHistory.length - 1) {
+            lines.push('---');
+            lines.push('');
+        }
+    });
+
+    const allRefs = [];
+    generalChatHistory.forEach(msg => {
+        if (msg.refs && msg.refs.length) allRefs.push(...msg.refs);
+    });
+    const refLines = await _buildReferencesSection(allRefs);
+    if (refLines.length) {
+        lines.push(...refLines);
+    }
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    _downloadMarkdownFile(lines.join('\n'), `genel-sohbet-${stamp}.md`);
+}
+
+// ------------------------------------------------------------------
+// GELIS38: General chat expand / fullscreen
+// ------------------------------------------------------------------
+
+function _getGeneralChatContainer() {
+    return document.getElementById('gcContainer');
+}
+
+function _updateGeneralChatLayoutButtons() {
+    const expandBtn = document.getElementById('gcExpandBtn');
+    const fullscreenBtn = document.getElementById('gcFullscreenBtn');
+    const container = _getGeneralChatContainer();
+
+    if (expandBtn) {
+        expandBtn.textContent = gcChatExpanded ? '↩ Normal Görünüm' : '⤢ Sohbeti Genişlet';
+    }
+
+    if (fullscreenBtn) {
+        const isContainerFullscreen = !!container && document.fullscreenElement === container;
+        fullscreenBtn.textContent = isContainerFullscreen ? '🗗 Tam Ekrandan Çık' : '🖥 Tam Ekran';
+    }
+}
+
+function toggleGeneralChatExpanded() {
+    const container = _getGeneralChatContainer();
+    if (!container) return;
+
+    gcChatExpanded = !gcChatExpanded;
+    container.classList.toggle('chat-expanded', gcChatExpanded);
+
+    const msgs = document.getElementById('gcMessages');
+    if (msgs) msgs.scrollTop = msgs.scrollHeight;
+    _updateGeneralChatLayoutButtons();
+}
+
+async function toggleGeneralChatFullscreen() {
+    const container = _getGeneralChatContainer();
+    if (!container) return;
+
+    try {
+        if (document.fullscreenElement === container) {
+            await document.exitFullscreen();
+        } else {
+            await container.requestFullscreen();
+        }
+    } catch (err) {
+        console.warn('Fullscreen unsupported or blocked:', err);
+    }
+
+    _updateGeneralChatLayoutButtons();
+}
+
+document.addEventListener('fullscreenchange', _updateGeneralChatLayoutButtons);
 
 async function deleteProject(projectId) {
     if (!confirm('Bu projeyi silmek istediğinizden emin misiniz?')) return;
