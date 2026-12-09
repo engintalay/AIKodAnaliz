@@ -775,6 +775,9 @@ def chat_general():
     data = request.get_json(silent=True) or {}
     user_message = (data.get('message') or '').strip()
     history = data.get('history', [])
+    context_function_ids = data.get('context_function_ids') or None
+    context_documents = data.get('context_documents') or None
+    attachment_ids = data.get('attachments') or []
     max_tokens = data.get('max_tokens') or None
     if max_tokens:
         try:
@@ -789,13 +792,21 @@ def chat_general():
     if not scope:
         return jsonify({'error': 'Erişilebilir proje bulunamadı'}), 400
 
-    system_prompt, _, refs = _build_context(
+    system_prompt, context_block, refs = _build_context(
         scope[0],
         'Tüm Projeler',
         user_message,
+        function_ids=context_function_ids,
+        selected_docs=context_documents,
         project_ids=scope,
         include_inventory=False,
     )
+
+    # GELIS38: chat-scoped attachments (project_id=0 for the general chat).
+    attachment_block, attachment_refs = _load_chat_attachments(0, user, attachment_ids)
+    if attachment_block:
+        system_prompt = f"{system_prompt}\n\n{attachment_block}"
+        refs = list(refs) + attachment_refs
 
     messages = [dict(h) for h in history if h.get('role') in ('user', 'assistant')]
     messages.append({'role': 'user', 'content': user_message})
@@ -845,18 +856,15 @@ def search_functions(project_id):
 # GELIS29: Chat-scoped attachment endpoints
 # ------------------------------------------------------------------
 
-@bp.route('/project/<int:project_id>/attachments', methods=['POST'])
-@check_project_access('read')
-def upload_chat_attachments(project_id):
-    """Upload PDF/DOC/DOCX/TXT/MD files for the current chat only.
+def _save_chat_attachments(project_id: int, user) -> list | None:
+    """Extract and persist uploaded chat attachments.
 
-    Files are extracted to text and stored outside the project/RAG index.
-    Returns: { "attachments": [{id, name, size, chars} | {name, error}] }
+    `project_id=0` means the general (cross-project) chat. Returns the result
+    list, or None when no files were submitted.
     """
-    user = get_user_from_session()
     files = request.files.getlist('files') or request.files.getlist('file')
     if not files:
-        return jsonify({'error': 'Dosya bulunamadı'}), 400
+        return None
 
     _ensure_attachment_dir()
     _cleanup_old_attachments()
@@ -916,23 +924,17 @@ def upload_chat_attachments(project_id):
             'chars': meta['chars'],
         })
 
-    log_audit(user, 'chat_attachment_uploaded', 'project', project_id,
-              details=', '.join(r.get('name', '') for r in results), request=request)
-
-    return jsonify({'attachments': results}), 200
+    return results
 
 
-@bp.route('/project/<int:project_id>/attachments/<att_id>', methods=['DELETE'])
-@check_project_access('read')
-def delete_chat_attachment(project_id, att_id):
-    """Delete a single chat attachment."""
-    user = get_user_from_session()
+def _delete_chat_attachment_meta(project_id: int, att_id: str, user) -> str:
+    """Delete one attachment. Returns ok|not_found|forbidden|error."""
     if not re.fullmatch(r'[a-f0-9]{32}', att_id or ''):
-        return jsonify({'error': 'Geçersiz dosya kimliği'}), 400
+        return 'invalid'
 
     path = _attachment_meta_path(att_id)
     if not os.path.exists(path):
-        return jsonify({'deleted': False}), 200
+        return 'not_found'
 
     try:
         with open(path, 'r', encoding='utf-8') as fh:
@@ -944,22 +946,19 @@ def delete_chat_attachment(project_id, att_id):
     if int(meta.get('project_id') or 0) != int(project_id) or (
         user_id is not None and meta.get('user_id') not in (None, user_id)
     ):
-        return jsonify({'error': 'Bu dosyaya erişim yetkiniz yok'}), 403
+        return 'forbidden'
 
     try:
         os.remove(path)
     except OSError as exc:
         logger.warning(f"Chat attachment delete failed {att_id}: {exc}")
-        return jsonify({'error': 'Dosya silinemedi'}), 500
+        return 'error'
 
-    return jsonify({'deleted': True}), 200
+    return 'ok'
 
 
-@bp.route('/project/<int:project_id>/attachments/clear', methods=['POST'])
-@check_project_access('read')
-def clear_chat_attachments(project_id):
-    """Delete all chat attachments belonging to the current user/project."""
-    user = get_user_from_session()
+def _clear_chat_attachments_meta(project_id: int, user) -> int:
+    """Delete every attachment for the current user/project (0 = general)."""
     user_id = user['id'] if user else None
     removed = 0
 
@@ -983,4 +982,90 @@ def clear_chat_attachments(project_id):
             except OSError:
                 continue
 
+    return removed
+
+
+@bp.route('/project/<int:project_id>/attachments', methods=['POST'])
+@check_project_access('read')
+def upload_chat_attachments(project_id):
+    """Upload PDF/DOC/DOCX/TXT/MD files for the current chat only.
+
+    Files are extracted to text and stored outside the project/RAG index.
+    Returns: { "attachments": [{id, name, size, chars} | {name, error}] }
+    """
+    user = get_user_from_session()
+    results = _save_chat_attachments(project_id, user)
+    if results is None:
+        return jsonify({'error': 'Dosya bulunamadı'}), 400
+
+    log_audit(user, 'chat_attachment_uploaded', 'project', project_id,
+              details=', '.join(r.get('name', '') for r in results), request=request)
+
+    return jsonify({'attachments': results}), 200
+
+
+@bp.route('/project/<int:project_id>/attachments/<att_id>', methods=['DELETE'])
+@check_project_access('read')
+def delete_chat_attachment(project_id, att_id):
+    """Delete a single chat attachment."""
+    user = get_user_from_session()
+    status = _delete_chat_attachment_meta(project_id, att_id, user)
+    if status == 'invalid':
+        return jsonify({'error': 'Geçersiz dosya kimliği'}), 400
+    if status == 'forbidden':
+        return jsonify({'error': 'Bu dosyaya erişim yetkiniz yok'}), 403
+    if status == 'error':
+        return jsonify({'error': 'Dosya silinemedi'}), 500
+    return jsonify({'deleted': status == 'ok'}), 200
+
+
+@bp.route('/project/<int:project_id>/attachments/clear', methods=['POST'])
+@check_project_access('read')
+def clear_chat_attachments(project_id):
+    """Delete all chat attachments belonging to the current user/project."""
+    user = get_user_from_session()
+    removed = _clear_chat_attachments_meta(project_id, user)
+    return jsonify({'removed': removed}), 200
+
+
+# ------------------------------------------------------------------
+# GELIS38: General (cross-project) chat attachments
+# ------------------------------------------------------------------
+
+@bp.route('/general/attachments', methods=['POST'])
+@login_required
+def upload_general_chat_attachments():
+    """Upload chat-scoped files for the general (cross-project) chat."""
+    user = get_user_from_session()
+    results = _save_chat_attachments(0, user)
+    if results is None:
+        return jsonify({'error': 'Dosya bulunamadı'}), 400
+
+    log_audit(user, 'chat_attachment_uploaded', 'general', None,
+              details=', '.join(r.get('name', '') for r in results), request=request)
+
+    return jsonify({'attachments': results}), 200
+
+
+@bp.route('/general/attachments/<att_id>', methods=['DELETE'])
+@login_required
+def delete_general_chat_attachment(att_id):
+    """Delete a single general-chat attachment."""
+    user = get_user_from_session()
+    status = _delete_chat_attachment_meta(0, att_id, user)
+    if status == 'invalid':
+        return jsonify({'error': 'Geçersiz dosya kimliği'}), 400
+    if status == 'forbidden':
+        return jsonify({'error': 'Bu dosyaya erişim yetkiniz yok'}), 403
+    if status == 'error':
+        return jsonify({'error': 'Dosya silinemedi'}), 500
+    return jsonify({'deleted': status == 'ok'}), 200
+
+
+@bp.route('/general/attachments/clear', methods=['POST'])
+@login_required
+def clear_general_chat_attachments():
+    """Delete all general-chat attachments for the current user."""
+    user = get_user_from_session()
+    removed = _clear_chat_attachments_meta(0, user)
     return jsonify({'removed': removed}), 200

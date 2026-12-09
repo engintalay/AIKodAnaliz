@@ -84,20 +84,56 @@
                 </div>
             </div>
 
-            <!-- General Chat Section (GELIS36) -->
+            <!-- General Chat Section (GELIS36 / GELIS38) -->
             <div id="generalChatSection" class="section">
                 <h2>💬 Genel Sohbet</h2>
                 <p class="global-search-hint">
                     Erişim yetkiniz olan tüm projelerdeki fonksiyon ve dokümanlar üzerinden soru sorabilirsiniz.
                 </p>
-                <div class="chat-container">
+                <div class="chat-container" id="gcContainer">
                     <div class="chat-toolbar">
                         <span style="font-weight:600; color:#333;">🤖 Genel AI Kod Asistanı</span>
                         <div class="chat-toolbar-actions">
+                            <button id="gcAttachBtn" class="btn btn-secondary btn-sm" onclick="triggerGeneralChatFileUpload()"
+                                style="padding:4px 12px; font-size:12px;" title="Bu sohbete özel PDF/DOC/DOCX/TXT/MD dosyası ekle">📄 Dosya Ekle</button>
+                            <button id="gcExportBtn" class="btn btn-secondary btn-sm" onclick="downloadGeneralChatMarkdown()"
+                                style="padding:4px 12px; font-size:12px;" title="Tüm sohbet geçmişini Markdown olarak indir">📥 MD İndir</button>
+                            <button id="gcExpandBtn" class="btn btn-secondary btn-sm" onclick="toggleGeneralChatExpanded()"
+                                style="padding:4px 12px; font-size:12px;">⤢ Sohbeti Genişlet</button>
+                            <button id="gcFullscreenBtn" class="btn btn-secondary btn-sm" onclick="toggleGeneralChatFullscreen()"
+                                style="padding:4px 12px; font-size:12px;">🖥 Tam Ekran</button>
                             <button class="btn btn-secondary btn-sm" onclick="clearGeneralChatHistory()"
                                 style="padding:4px 12px; font-size:12px;">🗑️ Konuşmayı Sıfırla</button>
                         </div>
                     </div>
+
+                    <input type="file" id="gcFileInput" multiple
+                        accept=".pdf,.doc,.docx,.txt,.md" style="display:none"
+                        onchange="handleGeneralChatFileSelect(event)">
+
+                    <!-- RAG Search (GELIS38) -->
+                    <div class="rag-search">
+                        <div class="rag-search-controls">
+                            <input id="gcRagSearchInput" class="rag-search-input" type="text"
+                                placeholder="Tüm projelerde RAG ile ara (örn. 'login', 'veri tabanı işlemleri')">
+                            <button class="btn btn-secondary" onclick="runGeneralRagSearch()">🔍 Ara</button>
+                        </div>
+                        <div id="gcRagSearchResults" class="rag-search-results" style="display:none;">
+                            <div class="rag-search-results-header">
+                                <span>RAG sonuçları (seçip AI'ya sorabilirsiniz)</span>
+                                <div style="display:flex; gap:6px; align-items:center;">
+                                    <button class="btn btn-sm btn-secondary" onclick="selectAllGeneralRagResults()">Tümünü seç</button>
+                                    <button class="btn btn-sm btn-secondary" onclick="clearGeneralRagSelection()">Seçimi temizle</button>
+                                    <button class="btn btn-sm btn-secondary" onclick="clearGeneralRagSearchResults()">Temizle</button>
+                                </div>
+                            </div>
+                            <div id="gcRagSearchResultsList"></div>
+                            <div style="margin-top:10px; text-align:right;">
+                                <button class="btn btn-primary" onclick="askAiWithGeneralRagSelection()">✅ Seçilenlerle AI'ya Sor</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="chat-messages" id="gcMessages">
                         <div class="chat-bubble chat-bubble-assistant">
                             Merhaba! Erişebildiğiniz tüm projeler hakkında soru sorabilirsiniz. Örneğin:<br>
@@ -106,6 +142,7 @@
                             • "Tüm projelerdeki hata yönetimi yaklaşımı nedir?"
                         </div>
                     </div>
+                    <div class="chat-attachments" id="gcAttachments" style="display:none;"></div>
                     <div class="chat-input-area">
                         <textarea id="gcInput" class="chat-input" rows="2"
                             placeholder="Tüm projeler hakkında soru sorun... (Enter ile gönder, Shift+Enter yeni satır)"
