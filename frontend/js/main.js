@@ -91,6 +91,9 @@ function showSection(sectionId) {
 }
 
 function goBack() {
+    if (typeof releaseProjectLock === 'function') {
+        releaseProjectLock();
+    }
     showSection('projectsSection');
     loadProjects();
 }
@@ -429,10 +432,16 @@ async function viewProject(projectId) {
         const project = await response.json();
 
         currentProjectName = project.name || '';
+        currentProjectVersion = project.version == null ? 1 : Number(project.version);
         document.getElementById('projectTitle').textContent = project.name;
         document.getElementById('projectDescriptionInput').value = project.description || '';
         showSection('projectDetailSection');
         switchTab('overview');
+
+        // GELIS43: duzenleme kilidi + presence
+        if (typeof initProjectLock === 'function') {
+            initProjectLock(projectId, currentProjectVersion);
+        }
 
         // Load diagram
         console.log('Loading diagram...');
@@ -475,12 +484,30 @@ async function updateProjectDescription() {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ description: newDescription })
+            body: JSON.stringify({
+                description: newDescription,
+                version: currentProjectVersion
+            })
         });
+
+        if (response.status === 409) {
+            const err = await response.json().catch(() => ({}));
+            if (typeof showProjectConflict === 'function') {
+                showProjectConflict(err);
+            } else {
+                showError('Çakışma', err.error || 'Proje başka bir kullanıcı tarafından güncellendi.');
+            }
+            return;
+        }
 
         if (!response.ok) {
             const err = await response.json();
             throw new Error(err.error || 'Kaydetme hatası');
+        }
+
+        const updated = await response.json().catch(() => ({}));
+        if (updated && updated.version != null) {
+            currentProjectVersion = Number(updated.version);
         }
 
         showSuccess('Başarılı', 'Proje açıklaması güncellendi.');

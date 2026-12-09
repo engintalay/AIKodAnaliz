@@ -132,6 +132,14 @@ def update_project(project_id):
         if not data or ('description' not in data and 'team_id' not in data):
             return jsonify({'error': 'description veya team_id gerekli'}), 400
 
+        # GELIS43: optimistic kilit. Istemci version gonderirse eski surum reddedilir.
+        expected_version = data.get('version')
+        if expected_version is not None:
+            try:
+                expected_version = int(expected_version)
+            except (TypeError, ValueError):
+                return jsonify({'error': 'Geçersiz version'}), 400
+
         fields, params = [], []
         if 'description' in data:
             fields.append('description = ?'); params.append(data['description'])
@@ -148,11 +156,30 @@ def update_project(project_id):
             fields.append('team_id = ?'); params.append(team_id or None)
         params.append(project_id)
 
-        db.execute_update(
-            f'UPDATE projects SET {", ".join(fields)} WHERE id = ?',
+        # GELIS43: her basarili guncellemede version artar.
+        set_clause = ', '.join(fields) + ', version = COALESCE(version, 1) + 1'
+        where_clause = 'id = ?'
+        if expected_version is not None:
+            where_clause += ' AND COALESCE(version, 1) = ?'
+            params.append(expected_version)
+
+        affected = db.execute_update(
+            f'UPDATE projects SET {set_clause} WHERE {where_clause}',
             params
         )
-        
+
+        if expected_version is not None and not affected:
+            current = db.execute_query('SELECT * FROM projects WHERE id = ?', (project_id,))
+            if not current:
+                return jsonify({'error': 'Project not found'}), 404
+            current = dict(current[0])
+            return jsonify({
+                'error': 'Proje başka bir kullanıcı tarafından güncellendi',
+                'conflict': True,
+                'current_version': current.get('version'),
+                'current': current,
+            }), 409
+
         # Fetch updated record
         row = db.execute_query('SELECT * FROM projects WHERE id = ?', (project_id,))
         if not row:

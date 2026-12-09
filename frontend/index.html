@@ -275,6 +275,9 @@
                     <button class="btn btn-secondary" onclick="goBack()">← Geri</button>
                 </div>
 
+                <!-- GELIS43: kilit / presence bandi -->
+                <div id="projectLockBanner" style="display:none; padding:10px 14px; border-radius:6px; margin-bottom:12px; font-size:14px;"></div>
+
                 <div class="detail-content">
                     <!-- Tabs -->
                     <div class="tabs">
@@ -918,6 +921,25 @@
 
     <!-- Modals -->
 
+    <!-- Project Conflict Modal (GELIS43) -->
+    <div id="projectConflictModal" class="modal">
+        <div class="modal-content" style="max-width: 520px;">
+            <div class="modal-header">
+                <h3>⚠️ Güncelleme Çakışması</h3>
+                <div class="modal-controls">
+                    <button class="close" onclick="closeProjectConflict()">&times;</button>
+                </div>
+            </div>
+            <div>
+                <p id="projectConflictMessage" style="color:#555;"></p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" onclick="closeProjectConflict()">Kapat</button>
+                <button class="btn btn-primary" onclick="reloadProjectAfterConflict()">En Son Sürümü Yükle</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Create Team Modal (GELIS42) -->
     <div id="createTeamModal" class="modal">
         <div class="modal-content" style="max-width: 500px;">
@@ -1258,6 +1280,7 @@
     <script src="/static/js/main.js?v=20261125_01"></script>
     <script src="/static/js/admin-functions.js?v=20260424_04"></script>
     <script src="/static/js/org-functions.js?v=20261209_01"></script>
+    <script src="/static/js/lock-functions.js?v=20261209_02"></script>
 </body>
 
 </html>

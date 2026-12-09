@@ -20,6 +20,7 @@ from backend.database import db
 from backend.routes import project, analysis, user, ai_settings, diagram, report, admin_audit, chat, rag, project_files, export_import, global_search
 from backend.routes import org as org_routes
 from backend.routes import auth as auth_routes
+from backend.routes import locks as lock_routes
 from backend.logger import logger
 
 # Setup Flask app with static and template folders
@@ -80,6 +81,7 @@ app.register_blueprint(org_routes.org_bp)
 app.register_blueprint(org_routes.team_bp)
 app.register_blueprint(org_routes.invitation_bp)
 app.register_blueprint(auth_routes.bp)
+app.register_blueprint(lock_routes.locks_bp)
 
 @app.route('/')
 def index():

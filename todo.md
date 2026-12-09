@@ -1,6 +1,6 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
-> **Durum (Aralık 2026):** 57 madde tamamlandı, 2 açık madde (GELIS43–GELIS44).
+> **Durum (Aralık 2026):** 58 madde tamamlandı, 1 açık madde (GELIS44).
 > Tüm maddeler kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
 > Açık madde işareti: ❌, tamamlanan: ✅.
 
@@ -28,7 +28,7 @@
   Ekipler paneli, davet modalı, proje kartlarında ekip rozeti, admin panelinde
   org/ekip/davet sekmeleri, izinler panelinde ekip görünümü. Davet kabul sayfası
   (`/invite?token=...`) ve hesap oluşturma akışı.
-- [❌] **GELIS43:** Eşzamanlı çalışma. `projects.version` optimistic locking
+- [✅] **GELIS43:** Eşzamanlı çalışma. `projects.version` optimistic locking
   (çakışmada 409), `project_locks` acquire/release/heartbeat, SSE presence
   ("X düzenliyor"), frontend kilit bandı + çakışma modalı.
 - [❌] **GELIS44:** Test + doküman + canlıya alma. `test_organizations.py`,
