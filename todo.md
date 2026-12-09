@@ -1,6 +1,6 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
-> **Durum (Aralık 2026):** 53 madde tamamlandı, 6 açık madde (GELIS39–GELIS44).
+> **Durum (Aralık 2026):** 56 madde tamamlandı, 3 açık madde (GELIS42–GELIS44).
 > Tüm maddeler kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
 > Açık madde işareti: ❌, tamamlanan: ✅.
 
@@ -9,18 +9,18 @@
 > Büyük değişiklik: izole geliştirme ortamı kuralı geçerlidir (AGENTS.md).
 > Canlı kod/DB üzerinde geliştirilmez; migration kullanıcı onayı olmadan yapılmaz.
 
-- [❌] **GELIS39:** Organizasyon + ekip veri modeli ve migration. `organizations`,
+- [✅] **GELIS39:** Organizasyon + ekip veri modeli ve migration. `organizations`,
   `user_organizations`, `teams`, `team_members`, `invitations`, `password_resets`,
   `project_locks`, `org_ai_settings`, `schema_migrations` tabloları; `users.org_id`,
   `users.is_superadmin`, `projects.org_id/team_id/version`, `audit_logs.org_id`
   kolonları (additive). Varsayılan org + "Genel" ekibi; mevcut 5 kullanıcı ve 14 proje
   taşınır. Otomatik yedek + satır sayısı doğrulaması. Auth/org bağlamı
   (`get_current_org`, `org_required`, `superadmin_required`).
-- [❌] **GELIS40:** Yetki katmanı + org/ekip API. `ROLE_PERMISSIONS` →
+- [✅] **GELIS40:** Yetki katmanı + org/ekip API. `ROLE_PERMISSIONS` →
   `superadmin/org_admin/developer/analyzer`; `get_user_projects` ve
   `check_user_project_access` org + ekip + `team_role` hesaba katar.
   `/api/orgs`, `/api/teams`, `/api/teams/<id>/members`, `/api/invitations`.
-- [❌] **GELIS41:** Mattermost entegrasyonu + davet + parola sıfırlama.
+- [✅] **GELIS41:** Mattermost entegrasyonu + davet + parola sıfırlama.
   `backend/notifications/mattermost.py`; davet/parola linki Mattermost DM ile
   gönderilir, yapılandırma yoksa link API yanıtında döner. Self-registration anahtarı,
   oturum listeleme/iptal, profil.

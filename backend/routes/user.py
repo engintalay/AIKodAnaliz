@@ -51,7 +51,20 @@ def login():
         # Süper admin için varsayılan aktif org
         if user.get('is_superadmin') and user.get('org_id'):
             session['active_org_id'] = user['org_id']
-        
+
+        # GELIS41: oturum kaydı (listeleme/iptal için)
+        import secrets as _secrets
+        _sess_token = _secrets.token_urlsafe(24)
+        _sess_id = db.execute_insert(
+            '''INSERT INTO user_sessions (user_id, session_token, ip_address, user_agent)
+               VALUES (?, ?, ?, ?)''',
+            (user['id'], _sess_token,
+             request.headers.get('X-Forwarded-For', request.remote_addr),
+             (request.headers.get('User-Agent') or '')[:255])
+        )
+        session['session_id'] = _sess_id
+        session['session_token'] = _sess_token
+
         log_audit(user, 'login', request=request)
         
         return jsonify({
@@ -79,6 +92,9 @@ def register():
     username = (data.get('username') or '').strip()
     password = data.get('password')
     role = data.get('role', 'analyzer')
+    email = (data.get('email') or '').strip() or None
+    # GELIS41: yeni kullanıcı, oluşturan admin'in organizasyonuna bağlanır.
+    org_id = data.get('org_id') or user.get('org_id')
     
     if not username or not password:
         return jsonify({'error': 'Username and password required'}), 400
@@ -88,9 +104,14 @@ def register():
     
     try:
         user_id = db.execute_insert(
-            'INSERT INTO users (username, password, role) VALUES (?, ?, ?)',
-            (username, hash_password(password), role)
+            'INSERT INTO users (username, password, role, email, org_id) VALUES (?, ?, ?, ?, ?)',
+            (username, hash_password(password), role, email, org_id)
         )
+        if org_id:
+            db.execute_insert(
+                'INSERT OR IGNORE INTO user_organizations (user_id, org_id, org_role) VALUES (?, ?, ?)',
+                (user_id, org_id, 'member')
+            )
         
         # Create default settings
         db.execute_insert(
@@ -108,6 +129,15 @@ def register():
 def logout():
     """User logout"""
     user = get_user_from_session()
+    # GELIS41: oturum kaydını iptal et
+    _sid = session.get('session_id')
+    if _sid:
+        try:
+            db.execute_update(
+                'UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE id = ?', [_sid]
+            )
+        except Exception:
+            pass
     log_audit(user, 'logout', request=request)
     session.clear()
     return jsonify({'message': 'Logout successful'}), 200
@@ -482,6 +512,30 @@ def update_user_settings():
         return jsonify({'message': 'Settings updated'}), 200
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/profile', methods=['PUT'])
+@login_required
+def update_profile():
+    """GELIS41: Kullanıcı kendi profilini (ad, e-posta) günceller."""
+    user = get_user_from_session()
+    data = request.json or {}
+    fields, params = [], []
+    if 'full_name' in data:
+        fields.append('full_name = ?'); params.append((data.get('full_name') or '').strip())
+    if 'email' in data:
+        email = (data.get('email') or '').strip() or None
+        if email:
+            dup = db.execute_query('SELECT id FROM users WHERE email = ? AND id != ?', [email, user['id']])
+            if dup:
+                return jsonify({'error': 'E-posta başka kullanıcıda kayıtlı'}), 409
+        fields.append('email = ?'); params.append(email)
+    if not fields:
+        return jsonify({'error': 'Güncellenecek alan yok'}), 400
+    params.append(user['id'])
+    db.execute_update(f'UPDATE users SET {", ".join(fields)} WHERE id = ?', params)
+    log_audit(user, 'profile_update', resource_type='user', resource_id=user['id'], request=request)
+    return jsonify({'message': 'Profil güncellendi'}), 200
 
 
 @bp.route('/change-password', methods=['PUT'])

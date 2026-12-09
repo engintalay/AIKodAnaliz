@@ -1,0 +1,1 @@
+"""Bildirim entegrasyonları (GELIS41)."""

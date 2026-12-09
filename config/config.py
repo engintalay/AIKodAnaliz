@@ -72,6 +72,21 @@ DB_PASSWORD = os.getenv('DB_PASSWORD', '')
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', 'admin')
 ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', 'admin123')
 
+# ---- Mattermost (GELIS41) ----
+# Davet ve parola sıfırlama linkleri Mattermost DM ile gönderilir.
+# MATTERMOST_URL + MATTERMOST_TOKEN tanımlıysa gönderim aktif olur.
+MATTERMOST_URL = os.getenv('MATTERMOST_URL', '').strip().rstrip('/')
+MATTERMOST_TOKEN = os.getenv('MATTERMOST_TOKEN', '').strip()
+MATTERMOST_ENABLED = bool(MATTERMOST_URL and MATTERMOST_TOKEN)
+# Uygulamanın dışarıdan erişilebilir taban adresi (davet linkleri için).
+APP_BASE_URL = os.getenv('APP_BASE_URL', 'http://localhost:5000').strip().rstrip('/')
+
+# ---- Self-registration (GELIS41) ----
+# Boşsa self-registration kapalıdır. Doluysa kayıt sırasında bu anahtar istenir.
+SELF_REGISTRATION_KEY = os.getenv('SELF_REGISTRATION_KEY', '').strip()
+# Parola sıfırlama token geçerlilik süresi (dakika).
+PASSWORD_RESET_TTL_MINUTES = int(os.getenv('PASSWORD_RESET_TTL_MINUTES', '60'))
+
 # ---- Proje Limitleri ----
 SUPPORTED_LANGUAGES = ['java', 'python', 'javascript', 'typescript', 'php',
                        'css', 'html', 'go', 'rust', 'c', 'cpp']

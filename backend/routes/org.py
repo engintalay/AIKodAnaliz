@@ -378,13 +378,26 @@ def create_invitation():
         (org['id'], email, username, role, team_id, token, user['id'], expires_at)
     )
     log_audit(user, 'invitation_create', resource_type='invitation', resource_id=inv_id, request=request)
-    # GELIS41: Mattermost gönderimi burada devreye girecek. Şimdilik link döner.
-    invite_link = f"/invite?token={token}"
+    # GELIS41: Mattermost DM ile gönder; yapılandırma yoksa link yanıtta döner.
+    from config.config import APP_BASE_URL
+    from backend.notifications import mattermost
+    invite_link = f"{APP_BASE_URL}/invite?token={token}"
+    sent = False
+    send_detail = 'Mattermost yapılandırılmamış'
+    if email and mattermost.is_enabled():
+        msg = (
+            f"AIKodAnaliz daveti: {org['name']} organizasyonuna katılmanız istendi.\n"
+            f"Rol: {role}\nDavet linki: {invite_link}\n"
+            f"Son geçerlilik: {expires_at}"
+        )
+        sent, send_detail = mattermost.send_dm(email, msg)
     return jsonify({
         'id': inv_id,
         'token': token,
         'invite_link': invite_link,
         'expires_at': expires_at,
+        'mattermost_sent': sent,
+        'mattermost_detail': send_detail,
         'message': 'Davet oluşturuldu'
     }), 201
 
