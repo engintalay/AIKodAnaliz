@@ -56,6 +56,109 @@ ROLE_PERMISSIONS = {
     }
 }
 
+# GELIS40: Organizasyon/ekip rolleri için ek yetki kümeleri.
+# superadmin: tüm organizasyonlar; org_admin: kendi organizasyonu.
+ROLE_PERMISSIONS['superadmin'] = {
+    'manage_users': True,
+    'manage_roles': True,
+    'manage_orgs': True,
+    'manage_teams': True,
+    'create_project': True,
+    'delete_project': True,
+    'manage_project_permissions': True,
+    'edit_project': True,
+    'upload_files': True,
+    'access_all_projects': True,
+    'view_analytics': True,
+    'modify_summaries': True,
+    'manage_ai_settings': True,
+    'export_data': True
+}
+ROLE_PERMISSIONS['org_admin'] = {
+    'manage_users': True,
+    'manage_roles': True,
+    'manage_orgs': False,
+    'manage_teams': True,
+    'create_project': True,
+    'delete_project': True,
+    'manage_project_permissions': True,
+    'edit_project': True,
+    'upload_files': True,
+    'access_all_projects': True,   # Kendi organizasyonu içinde
+    'view_analytics': True,
+    'modify_summaries': True,
+    'manage_ai_settings': True,
+    'export_data': True
+}
+
+# Ekip rolleri: owner/admin yazabilir, member/viewer okur.
+TEAM_ROLE_HIERARCHY = {
+    'owner': 40,
+    'admin': 30,
+    'member': 20,
+    'viewer': 10,
+}
+
+
+def get_user_by_id(user_id):
+    """Kullanıcıyı id ile getirir (dict) veya None."""
+    rows = db.execute_query('SELECT * FROM users WHERE id = ?', [user_id])
+    return dict(rows[0]) if rows else None
+
+
+def get_effective_role(user):
+    """GELIS40: Kullanıcının etkin rolünü döndürür.
+
+    superadmin > org_admin (role=admin) > developer > analyzer.
+    """
+    if not user:
+        return None
+    if user.get('is_superadmin'):
+        return 'superadmin'
+    role = user.get('role')
+    if role == 'admin':
+        return 'org_admin'
+    return role
+
+
+def get_user_org_role(user_id, org_id):
+    """Kullanıcının belirli org'daki org_role değerini döndürür."""
+    rows = db.execute_query(
+        'SELECT org_role FROM user_organizations WHERE user_id = ? AND org_id = ?',
+        [user_id, org_id]
+    )
+    return rows[0]['org_role'] if rows else None
+
+
+def get_user_team_role(user_id, team_id):
+    """Kullanıcının belirli ekipteki team_role değerini döndürür."""
+    rows = db.execute_query(
+        'SELECT team_role FROM team_members WHERE user_id = ? AND team_id = ?',
+        [user_id, team_id]
+    )
+    return rows[0]['team_role'] if rows else None
+
+
+def get_user_team_ids(user_id):
+    """Kullanıcının üye olduğu ekip id'leri."""
+    rows = db.execute_query('SELECT team_id FROM team_members WHERE user_id = ?', [user_id])
+    return [r['team_id'] for r in rows]
+
+
+def is_org_admin(user, org_id=None):
+    """Kullanıcı süper admin veya ilgili org'un org_admin'i mi?"""
+    if not user:
+        return False
+    if user.get('is_superadmin'):
+        return True
+    if user.get('role') == 'admin':
+        if org_id is None:
+            return True
+        return user.get('org_id') == org_id
+    if org_id is not None:
+        return get_user_org_role(user['id'], org_id) == 'org_admin'
+    return False
+
 def get_user_from_session():
     """Get current user from session"""
     user_id = session.get('user_id')
@@ -152,7 +255,7 @@ def check_permission(permission_key):
             if not user:
                 return jsonify({'error': 'Unauthorized'}), 401
             
-            role = user['role']
+            role = get_effective_role(user)
             permissions = ROLE_PERMISSIONS.get(role, {})
             
             if not permissions.get(permission_key, False):
@@ -199,36 +302,53 @@ def check_user_project_access(user_id, project_id):
     """
     Check if user has access to project
     Returns: (has_access: bool, is_readonly: bool)
+
+    GELIS40: org + ekip + team_role dikkate alınır.
     """
-    user_result = db.execute_query('SELECT role FROM users WHERE id = ?', [user_id])
-    if not user_result:
+    user = get_user_by_id(user_id)
+    if not user:
         return False, True
-    
-    user_role = user_result[0]['role']
-    
-    # Admin always has full access
-    if user_role == 'admin':
+
+    proj_rows = db.execute_query(
+        'SELECT id, admin_id, org_id, team_id FROM projects WHERE id = ?', [project_id]
+    )
+    if not proj_rows:
+        return False, True
+    project = dict(proj_rows[0])
+
+    # Süper admin her şeye erişir
+    if user.get('is_superadmin'):
         return True, False
-    
-    # Developer/Analyzer must have explicit permission
+
+    # Org admin yalnızca kendi organizasyonundaki projelere tam erişir
+    if user.get('role') == 'admin':
+        if project.get('org_id') in (None, user.get('org_id')):
+            return True, False
+        return False, True
+
+    # Proje sahibi tam erişim
+    if project.get('admin_id') == user_id:
+        return True, False
+
+    # Açık proje izni
     perm_result = db.execute_query(
         'SELECT read_only FROM project_permissions WHERE project_id = ? AND user_id = ?',
         [project_id, user_id]
     )
-    
-    if not perm_result:
-        # Check if user is the project owner
-        proj_result = db.execute_query(
-            'SELECT admin_id FROM projects WHERE id = ?',
-            [project_id]
-        )
-        if proj_result and proj_result[0]['admin_id'] == user_id:
-            return True, False
-        return False, True
-    
-    # Analyzer role always has read_only = True as base constraint
-    is_readonly = perm_result[0]['read_only'] or user_role == 'analyzer'
-    return True, is_readonly
+    if perm_result:
+        is_readonly = bool(perm_result[0]['read_only']) or user.get('role') == 'analyzer'
+        return True, is_readonly
+
+    # Ekip üyeliği: projenin ekibine üyeyse erişir
+    team_id = project.get('team_id')
+    if team_id:
+        team_role = get_user_team_role(user_id, team_id)
+        if team_role:
+            # owner/admin yazabilir; member/viewer okur
+            is_readonly = team_role in ('member', 'viewer') or user.get('role') == 'analyzer'
+            return True, is_readonly
+
+    return False, True
 
 def grant_project_permission(project_id, user_id, granted_by_id, permission_level='read', read_only=False):
     """Grant project permission to a user"""
@@ -321,37 +441,52 @@ def revoke_project_permission(project_id, user_id, revoked_by_id):
         return False, str(e)
 
 def get_user_projects(user_id, include_shared=True):
-    """Get all projects user can access"""
-    user_result = db.execute_query('SELECT role FROM users WHERE id = ?', [user_id])
-    if not user_result:
+    """Get all projects user can access (GELIS40: org + ekip farkındalıklı)."""
+    user = get_user_by_id(user_id)
+    if not user:
         return []
-    
-    user_role = user_result[0]['role']
-    
-    if user_role == 'admin':
-        # Admin sees all projects
+
+    # Süper admin tüm projeleri görür
+    if user.get('is_superadmin'):
         return db.execute_query('SELECT * FROM projects ORDER BY name')
-    
-    # Developer sees owned + shared projects
+
+    org_id = user.get('org_id')
+    user_role = user.get('role')
+
+    # Org admin kendi organizasyonundaki tüm projeleri görür
+    if user_role == 'admin':
+        return db.execute_query(
+            'SELECT * FROM projects WHERE org_id = ? OR org_id IS NULL ORDER BY name',
+            [org_id]
+        )
+
+    team_ids = get_user_team_ids(user_id)
+    team_placeholders = ','.join('?' for _ in team_ids) if team_ids else 'NULL'
+
     if user_role == 'developer':
-        query = '''
+        # Sahip olduğu + paylaşılan + ekibine atanmış projeler
+        query = f'''
             SELECT DISTINCT p.* FROM projects p
             LEFT JOIN project_permissions pp ON p.id = pp.project_id
-            WHERE p.admin_id = ? OR pp.user_id = ?
+            WHERE (p.admin_id = ? OR pp.user_id = ? OR p.team_id IN ({team_placeholders}))
+              AND (p.org_id = ? OR p.org_id IS NULL)
             ORDER BY p.name
         '''
-        return db.execute_query(query, [user_id, user_id])
-    
-    # Analyzer sees only shared projects
+        params = [user_id, user_id] + team_ids + [org_id]
+        return db.execute_query(query, params)
+
     if user_role == 'analyzer':
-        query = '''
-            SELECT p.* FROM projects p
-            JOIN project_permissions pp ON p.id = pp.project_id
-            WHERE pp.user_id = ?
+        # Paylaşılan + ekibine atanmış projeler
+        query = f'''
+            SELECT DISTINCT p.* FROM projects p
+            LEFT JOIN project_permissions pp ON p.id = pp.project_id
+            WHERE (pp.user_id = ? OR p.team_id IN ({team_placeholders}))
+              AND (p.org_id = ? OR p.org_id IS NULL)
             ORDER BY p.name
         '''
-        return db.execute_query(query, [user_id])
-    
+        params = [user_id] + team_ids + [org_id]
+        return db.execute_query(query, params)
+
     return []
 
 def get_project_users(project_id):
