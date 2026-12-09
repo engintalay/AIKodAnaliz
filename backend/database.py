@@ -340,6 +340,123 @@ class Database:
                 )
             ''')
 
+            # GELIS39: Organizasyon / ekip / davet / kilit tabloları
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS organizations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    slug TEXT UNIQUE NOT NULL,
+                    is_active BOOLEAN DEFAULT 1,
+                    allow_self_registration BOOLEAN DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS user_organizations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    org_id INTEGER NOT NULL,
+                    org_role TEXT DEFAULT 'member',
+                    joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+                    UNIQUE(user_id, org_id)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS teams (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    org_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT,
+                    created_by INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+                    FOREIGN KEY (created_by) REFERENCES users(id),
+                    UNIQUE(org_id, name)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS team_members (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    team_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    team_role TEXT DEFAULT 'member',
+                    joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    UNIQUE(team_id, user_id)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS invitations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    org_id INTEGER NOT NULL,
+                    email TEXT,
+                    username TEXT,
+                    role TEXT DEFAULT 'analyzer',
+                    team_id INTEGER,
+                    token TEXT UNIQUE NOT NULL,
+                    invited_by INTEGER,
+                    expires_at TIMESTAMP,
+                    accepted_at TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+                    FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE SET NULL,
+                    FOREIGN KEY (invited_by) REFERENCES users(id)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS password_resets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    token TEXT UNIQUE NOT NULL,
+                    expires_at TIMESTAMP,
+                    used_at TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS project_locks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL UNIQUE,
+                    user_id INTEGER NOT NULL,
+                    acquired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TIMESTAMP,
+                    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS org_ai_settings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    org_id INTEGER NOT NULL,
+                    setting_name TEXT NOT NULL,
+                    setting_value TEXT,
+                    data_type TEXT,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+                    UNIQUE(org_id, setting_name)
+                )
+            ''')
+
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+
             # FTS5 for document search (GELIS8)
             cursor.execute('''
                 CREATE VIRTUAL TABLE IF NOT EXISTS fts_documents
@@ -403,6 +520,29 @@ class Database:
             dalmap_columns = {row[1] for row in cursor.fetchall()}
             if 'sections_json' not in dalmap_columns:
                 cursor.execute('ALTER TABLE dalmap_files ADD COLUMN sections_json TEXT')
+
+            # ---- GELIS39: additive kolonlar (DROP/RENAME yok) ----
+            cursor.execute("PRAGMA table_info(users)")
+            user_columns = {row[1] for row in cursor.fetchall()}
+            if 'org_id' not in user_columns:
+                cursor.execute('ALTER TABLE users ADD COLUMN org_id INTEGER')
+            if 'is_superadmin' not in user_columns:
+                cursor.execute('ALTER TABLE users ADD COLUMN is_superadmin INTEGER DEFAULT 0')
+
+            cursor.execute("PRAGMA table_info(projects)")
+            project_columns = {row[1] for row in cursor.fetchall()}
+            if 'org_id' not in project_columns:
+                cursor.execute('ALTER TABLE projects ADD COLUMN org_id INTEGER')
+            if 'team_id' not in project_columns:
+                cursor.execute('ALTER TABLE projects ADD COLUMN team_id INTEGER')
+            if 'version' not in project_columns:
+                cursor.execute('ALTER TABLE projects ADD COLUMN version INTEGER DEFAULT 1')
+
+            cursor.execute("PRAGMA table_info(audit_logs)")
+            audit_columns = {row[1] for row in cursor.fetchall()}
+            if 'org_id' not in audit_columns:
+                cursor.execute('ALTER TABLE audit_logs ADD COLUMN org_id INTEGER')
+
             # Create demo users if not exist
             cursor.execute("SELECT COUNT(*) FROM users WHERE username = ?", (ADMIN_USERNAME,))
             if cursor.fetchone()[0] == 0:
@@ -487,8 +627,86 @@ class Database:
             # DZT-12: eski düz metin parolaları hash'e çevir (idempotent)
             migrate_plaintext_passwords(cursor)
 
+            # ---- GELIS39: varsayılan organizasyon + "Genel" ekibi seed ----
+            self._seed_default_org(cursor)
+
             conn.commit()
     
+    def _seed_default_org(self, cursor):
+        """GELIS39: Varsayılan organizasyon ve 'Genel' ekibini oluşturur.
+
+        Idempotenttir. Mevcut kullanıcıları ve projeleri varsayılan organizasyona
+        bağlar. Satır sayıları migration öncesi/sonrası doğrulanır.
+        """
+        # Migration öncesi sayılar
+        cursor.execute("SELECT COUNT(*) FROM users")
+        users_before = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM projects")
+        projects_before = cursor.fetchone()[0]
+
+        # Varsayılan organizasyon
+        cursor.execute("SELECT id FROM organizations WHERE slug = ?", ('default',))
+        row = cursor.fetchone()
+        if row:
+            org_id = row[0]
+        else:
+            cursor.execute('''
+                INSERT INTO organizations (name, slug, is_active, allow_self_registration)
+                VALUES (?, ?, 1, 0)
+            ''', ('Varsayılan Organizasyon', 'default'))
+            org_id = cursor.lastrowid
+
+        # Varsayılan "Genel" ekibi
+        cursor.execute("SELECT id FROM teams WHERE org_id = ? AND name = ?", (org_id, 'Genel'))
+        row = cursor.fetchone()
+        if row:
+            team_id = row[0]
+        else:
+            cursor.execute('''
+                INSERT INTO teams (org_id, name, description)
+                VALUES (?, ?, ?)
+            ''', (org_id, 'Genel', 'Varsayılan ekip'))
+            team_id = cursor.lastrowid
+
+        # Org'suz kullanıcıları varsayılan org'a bağla
+        cursor.execute("SELECT id, role FROM users WHERE org_id IS NULL")
+        for user_id, role in cursor.fetchall():
+            cursor.execute("UPDATE users SET org_id = ? WHERE id = ?", (org_id, user_id))
+            cursor.execute('''
+                INSERT OR IGNORE INTO user_organizations (user_id, org_id, org_role)
+                VALUES (?, ?, ?)
+            ''', (user_id, org_id, 'org_admin' if role == 'admin' else 'member'))
+            # Admin kullanıcıyı süper admin yap (ilk kurulumda)
+            if role == 'admin':
+                cursor.execute("UPDATE users SET is_superadmin = 1 WHERE id = ?", (user_id,))
+
+        # Org'suz projeleri varsayılan org + Genel ekibine bağla
+        cursor.execute("SELECT id FROM projects WHERE org_id IS NULL")
+        for (project_id,) in cursor.fetchall():
+            cursor.execute(
+                "UPDATE projects SET org_id = ?, team_id = ?, version = COALESCE(version, 1) WHERE id = ?",
+                (org_id, team_id, project_id)
+            )
+
+        # Org'suz audit kayıtlarını varsayılan org'a bağla
+        cursor.execute("UPDATE audit_logs SET org_id = ? WHERE org_id IS NULL", (org_id,))
+
+        # Migration sonrası doğrulama (kayıp olmamalı)
+        cursor.execute("SELECT COUNT(*) FROM users")
+        users_after = cursor.fetchone()[0]
+        cursor.execute("SELECT COUNT(*) FROM projects")
+        projects_after = cursor.fetchone()[0]
+        if users_after < users_before or projects_after < projects_before:
+            raise RuntimeError(
+                f"GELIS39 migration satır kaybı: users {users_before}->{users_after}, "
+                f"projects {projects_before}->{projects_after}"
+            )
+
+        # Migration kaydı
+        cursor.execute('''
+            INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)
+        ''', ('GELIS39_default_org',))
+
     def get_connection(self):
         """Get database connection"""
         conn = self._connect()

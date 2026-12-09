@@ -23,7 +23,7 @@ def login():
     
     try:
         rows = db.execute_query(
-            'SELECT id, username, role, is_active, password FROM users WHERE username = ?',
+            'SELECT id, username, role, is_active, password, org_id, is_superadmin FROM users WHERE username = ?',
             (username,)
         )
 
@@ -46,6 +46,11 @@ def login():
         session['user_id'] = user['id']
         session['username'] = user['username']
         session['role'] = user['role']
+        session['org_id'] = user.get('org_id')
+        session['is_superadmin'] = bool(user.get('is_superadmin'))
+        # Süper admin için varsayılan aktif org
+        if user.get('is_superadmin') and user.get('org_id'):
+            session['active_org_id'] = user['org_id']
         
         log_audit(user, 'login', request=request)
         
@@ -53,7 +58,9 @@ def login():
             'user': {
                 'id': user['id'],
                 'username': user['username'],
-                'role': user['role']
+                'role': user['role'],
+                'org_id': user.get('org_id'),
+                'is_superadmin': bool(user.get('is_superadmin'))
             },
             'message': 'Login successful'
         }), 200
@@ -117,7 +124,9 @@ def get_current_user():
         'username': user['username'],
         'role': user['role'],
         'full_name': user.get('full_name', ''),
-        'email': user.get('email', '')
+        'email': user.get('email', ''),
+        'org_id': user.get('org_id'),
+        'is_superadmin': bool(user.get('is_superadmin'))
     }), 200
 
 @bp.route('/marks', methods=['POST'])

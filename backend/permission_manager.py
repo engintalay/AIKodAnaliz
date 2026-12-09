@@ -65,6 +65,60 @@ def get_user_from_session():
     result = db.execute_query('SELECT * FROM users WHERE id = ?', [user_id])
     return dict(result[0]) if result else None
 
+
+def get_current_org():
+    """GELIS39: Oturumdaki kullanıcının aktif organizasyonunu döndürür.
+
+    Süper admin için session'daki 'active_org_id' (org seçici) önceliklidir.
+    Bulunamazsa kullanıcının org_id'si, o da yoksa None döner.
+    """
+    user = get_user_from_session()
+    if not user:
+        return None
+    if user.get('is_superadmin'):
+        active = session.get('active_org_id')
+        if active:
+            rows = db.execute_query(
+                'SELECT * FROM organizations WHERE id = ? AND is_active = 1', [active]
+            )
+            if rows:
+                return dict(rows[0])
+    org_id = user.get('org_id')
+    if not org_id:
+        return None
+    rows = db.execute_query(
+        'SELECT * FROM organizations WHERE id = ? AND is_active = 1', [org_id]
+    )
+    return dict(rows[0]) if rows else None
+
+
+def org_required(f):
+    """Decorator: oturum + aktif organizasyon gerektirir."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        user = get_user_from_session()
+        if not user:
+            return jsonify({'error': 'Unauthorized'}), 401
+        org = get_current_org()
+        if not org:
+            return jsonify({'error': 'No active organization'}), 403
+        return f(*args, **kwargs)
+    return decorated_function
+
+
+def superadmin_required(f):
+    """Decorator: yalnızca süper admin erişebilir."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        user = get_user_from_session()
+        if not user:
+            return jsonify({'error': 'Unauthorized'}), 401
+        if not user.get('is_superadmin'):
+            return jsonify({'error': 'Superadmin required'}), 403
+        return f(*args, **kwargs)
+    return decorated_function
+
+
 def login_required(f):
     """Decorator: require an authenticated session (any role)."""
     @wraps(f)

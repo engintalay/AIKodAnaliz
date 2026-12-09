@@ -11,8 +11,9 @@ BASE_DIR = Path(__file__).parent.parent
 load_dotenv(BASE_DIR / '.env')
 
 # ---- Yollar ----
-DATABASE_PATH = os.path.join(BASE_DIR, 'database', 'aikodanaliz.db')
-UPLOAD_DIR = os.path.join(BASE_DIR, 'uploads')
+# AIKOD_DB_PATH: izole ortam / migration dry-run için DB yolunu override eder.
+DATABASE_PATH = os.getenv('AIKOD_DB_PATH') or os.path.join(BASE_DIR, 'database', 'aikodanaliz.db')
+UPLOAD_DIR = os.getenv('AIKOD_UPLOAD_DIR') or os.path.join(BASE_DIR, 'uploads')
 
 # ---- Flask ----
 FLASK_HOST = os.getenv('FLASK_HOST', '0.0.0.0')
