@@ -616,8 +616,76 @@ class RagIndex:
         except Exception as e:
             logger.warning(f"FTS5 search error: {e}")
 
+        # Step 2b: LIKE substring pass.
+        # FTS5 tokenizes on word boundaries, so a query token like "IstekPaket"
+        # never matches the symbol "HacizIstekPaket". This pass catches such
+        # substring matches on symbol names and feeds them into the ranking
+        # instead of only using them as a last-resort fallback.
+        like_hits = {}  # function_id → normalized 0..1
+        try:
+            import re as _re
+            stop = {'bir', 'ile', 'için', 'olan', 'ne', 'bu', 'the', 'and', 'for',
+                    'how', 'what', 'which', 'is', 'are', 'can', 'does', 'do',
+                    'yapıyor', 'nedir', 'çalışıyor', 'nasıl', 'hangi', 'mi', 'mı',
+                    'mu', 'mü', 've', 'veya', 'gibi', 'daha', 'çok'}
+            tokens = []
+            seen_tokens = set()
+            for word in query.split():
+                for part in word.split('.'):
+                    tc = _re.sub(r'[^\w]', '', part).lower()
+                    if len(tc) >= 3 and tc not in stop and tc not in seen_tokens:
+                        tokens.append(tc)
+                        seen_tokens.add(tc)
+            tokens = tokens[:6]
+
+            if tokens:
+                field_weights = [
+                    ('f.function_name', 1.0),
+                    ('f.class_name', 0.8),
+                    ('f.package_name', 0.4),
+                    ('sf.file_name', 0.3),
+                ]
+                or_parts, params = [], []
+                for token in tokens:
+                    t = f'%{token}%'
+                    for col, _w in field_weights:
+                        or_parts.append(f'LOWER(COALESCE({col}, "")) LIKE ?')
+                        params.append(t)
+
+                rows = db.execute_query(
+                    f'''SELECT f.id, f.function_name, f.class_name,
+                               f.package_name, sf.file_name
+                        FROM functions f
+                        LEFT JOIN source_files sf ON f.file_id = sf.id
+                        WHERE f.project_id IN ({scope_placeholders})
+                          AND ({' OR '.join(or_parts)})
+                        LIMIT ?''',
+                    scope + params + [limit * 4]
+                )
+                for row in rows:
+                    fid = row[0]
+                    hay = {
+                        'f.function_name': (row[1] or '').lower(),
+                        'f.class_name': (row[2] or '').lower(),
+                        'f.package_name': (row[3] or '').lower(),
+                        'sf.file_name': (row[4] or '').lower(),
+                    }
+                    total = 0.0
+                    for token in tokens:
+                        for col, w in field_weights:
+                            if token in hay[col]:
+                                total += w
+                    if total > 0:
+                        # Bir alanda birebir alt-dize eslesmesi (ornegin
+                        # function_name "HacizIstekPaket" icinde "istekpaket")
+                        # tam 1.0 alir; 2.0'a bolmek bu eslesmeyi yariya
+                        # dusurup vektor gurultusunun altinda birakiyordu.
+                        like_hits[fid] = min(1.0, total)
+        except Exception as e:
+            logger.warning(f"LIKE search error: {e}")
+
         # Step 3: Combine scores
-        all_ids = set(embedding_hits.keys()) | set(fts_hits.keys())
+        all_ids = set(embedding_hits.keys()) | set(fts_hits.keys()) | set(like_hits.keys())
         score_map = {}
 
         # Normalize bm25 hits relative to the strongest lexical hit
@@ -629,8 +697,12 @@ class RagIndex:
             emb = embedding_hits.get(fid, 0.0)
             bm25 = fts_hits.get(fid, 0.0)
             bm25_norm = (abs(bm25) / abs(best_bm25)) if bm25 < 0 and best_bm25 < 0 else 0.0
-            # Weight: embeddings 60%, FTS5 40%
-            s = 0.6 * emb + 0.4 * bm25_norm
+            like = like_hits.get(fid, 0.0)
+            # Weight: embeddings 45%, FTS5 25%, substring (LIKE) 30%.
+            # The LIKE weight is high enough that an exact symbol substring
+            # (e.g. "IstekPaket" → "HacizIstekPaket") outranks vector noise
+            # from natural-language queries.
+            s = 0.45 * emb + 0.25 * bm25_norm + 0.30 * like
             score_map[fid] = s
             return s
 

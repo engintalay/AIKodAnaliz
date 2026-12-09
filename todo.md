@@ -1,6 +1,6 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
-> **Durum (Aralık 2026):** 52 madde tamamlandı, açık madde yok. Tüm maddeler
+> **Durum (Aralık 2026):** 53 madde tamamlandı, açık madde yok. Tüm maddeler
 > kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
 > Açık madde işareti: ❌, tamamlanan: ✅.
 
@@ -69,6 +69,7 @@
 
 - [✅] **GELIS35:** Global arama ekranı. Tüm erişilebilir projelerde fonksiyon adı, sınıf, paket, dosya adı, açıklama ve AI analizlerinde arama; sonuçlar en alakalıdan en alakasıza (FTS5/BM25 + LIKE birleşimi). Kapsam: `RagIndex.search_global`, `GET /api/search/global?q=...&limit=...` (yalnızca `get_user_projects` ile erişilebilen projeler), navbar "🔎 Arama" ekranı, proje rozeti/skor/AI özeti kartları, "Sohbete Git" / "Fonksiyona Git" / "Link" aksiyonları ve hash tabanlı doğrudan linkler (`#/search?q=...`, `#/project/<pid>/chat`, `#/project/<pid>/function/<fid>`). Testler: `tests/unit/test_global_search.py` (8 test). Branch: `GELIS35`.
 - [✅] **GELIS36:** Genel sohbet ekranı. Proje seçmeden, kullanıcının erişebildiği **tüm projeler** üzerinden soru sorulabilen sohbet. Kapsam: `POST /api/chat/general` (`@login_required`, `get_user_projects` ile kapsam, `_build_context(..., project_ids=scope, include_inventory=False)`), SSE üreticisi `_stream_chat_response()` helper'ına çıkarıldı (proje sohbetiyle ortak), `_build_context` içindeki `source_files` boyut sorgusu kapsamdaki tüm projeleri kapsayacak şekilde düzeltildi; frontend navbar "💬 Genel Sohbet" linki + `generalChatSection` (`gcMessages`/`gcInput`/`gcSendBtn`), ortak `_consumeChatStream()` SSE okuyucusu, `showGeneralChat`/`sendGeneralChatMessage`/`clearGeneralChatHistory`/`handleGeneralChatKeydown`. v1'de ek dosya desteği yok. Testler: `tests/unit/test_general_chat.py` (4 test). Branch: `GELIS36`.
+- [✅] **GELIS37:** Sohbet/RAG aramasında alt-dize (substring) sembol eşleşmesi. FTS5 kelime sınırına göre tokenize ettiği için `IstekPaket` sorgusu `HacizIstekPaket` sembolünü yakalayamıyordu; `RagIndex.search` içine LIKE alt-dize geçişi eklendi (function_name/class_name/package_name/file_name ağırlıklı) ve skor birleşimi embeddings %45 / FTS5 %25 / LIKE %30 olarak güncellendi. Birebir alt-dize eşleşmesi artık vektör gürültüsünü yenip ilk sıralara çıkıyor. Testler: `tests/unit/test_rag_hybrid.py` (substring sıralama testi eklendi). Branch: `GELIS37`.
 
 ## 🧩 Bağımlılık / Harici Fonksiyon Analizi
 
