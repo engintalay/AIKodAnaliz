@@ -3529,25 +3529,38 @@ async function loadMarks() {
 }
 
 async function addMark() {
+    if (!currentModalFunctionId) {
+        showError('Hata', 'İşaret koymak için önce bir fonksiyon açın.');
+        return;
+    }
+    if (!currentUser || !currentUser.id) {
+        showError('Hata', 'Oturum bilgisi bulunamadı, lütfen tekrar giriş yapın.');
+        return;
+    }
+
     const comment = prompt('İşaret açıklaması girin:');
     if (!comment) return;
 
     try {
-        await fetch(`${API_URL}/users/marks`, {
+        const response = await fetch(`${API_URL}/users/marks`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 project_id: currentProjectId,
-                function_id: 1,  // TODO: Get actual function ID
-                user_id: 1,
+                function_id: currentModalFunctionId,
+                user_id: currentUser.id,
                 mark_type: 'comment',
                 comment: comment
             })
         });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(data.error || `HTTP ${response.status}`);
+        }
         showSuccess('Başarılı', 'İşaret eklendi');
         loadMarks();
     } catch (error) {
-        showError('İşaret Ekleme Hatası', 'İşaret eklenirken hata oluştu: ' + error);
+        showError('İşaret Ekleme Hatası', 'İşaret eklenirken hata oluştu: ' + error.message);
     }
 }
 

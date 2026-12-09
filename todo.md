@@ -1,6 +1,6 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
-> **Durum (Aralık 2026):** 50 madde tamamlandı, 1 açık madde (DZT-18). Tüm maddeler
+> **Durum (Aralık 2026):** 51 madde tamamlandı, açık madde yok. Tüm maddeler
 > kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
 > Açık madde işareti: ❌, tamamlanan: ✅.
 
@@ -13,7 +13,7 @@
 - [✅] **DZT-6:** Fonksiyonlar ayrı ayrı analiz ediliyor. Tüm classın tekrar analiz edilmesi gerekir mi? Class içindeki fonksiyonların toptan analizi bekli olabilir ama gereksiz gibi duruyor. 
 - [✅] **DZT-7:** Export ederken fonksiyon bağları taşınmışyor. Tekrar analiz yap dendiğinde de AI yorumları siliniyor. 
 - [✅] **DZT-8:** Sohbet alanının daha okunaklı hale getirilmesi. AI cevabının formatlamasını düzeltilmesi. Paragraf paragraf gösterilmesinin sağlanması. Tüm ekranı kaplayacak şekilde seçeneklerin sunulması.
-- [❌] **DZT-18:** `frontend/js/main.js` içindeki `addMark()` fonksiyonu işaret eklerken `function_id: 1` ve `user_id: 1` değerlerini sabit gönderiyor (`// TODO: Get actual function ID`). Sonuç: işaretler her zaman 1 numaralı fonksiyona ve 1 numaralı kullanıcıya bağlanıyor. Düzeltme: `function_id` seçili fonksiyondan (fonksiyon modalı / seçili satır) alınmalı, `user_id` oturumdaki kullanıcıdan (`currentUser.id`) alınmalı; `backend/routes/user.py:add_mark` da `user_id`'yi istemciden almak yerine oturumdan okumalı. Test: işaret ekleme ucunun doğru `function_id`/`user_id` ile kayıt oluşturduğunu doğrulayan birim test.
+- [✅] **DZT-18:** `addMark()` sabit `function_id`/`user_id` hatası düzeltildi. Frontend artık `function_id`'yi açık fonksiyondan (`currentModalFunctionId`), `user_id`'yi oturumdaki kullanıcıdan (`currentUser.id`) gönderiyor; fonksiyon/oturum yoksa işlem engelleniyor ve hata gösteriliyor. Backend `add_mark` `user_id`'yi istemciden almayı bıraktı, oturumdan (`get_user_from_session`) okuyor; `project_id`/`function_id`/`comment` zorunlu (400). Testler: `tests/unit/test_user_marks.py` (6 test — oturumsuz 401, oturumdan user_id, sabit olmayan function_id, eksik alan 400, liste doğrulaması). Branch: `DZT-18`.
 
 ## ✨ Geliştirmeler (GELIS)
 - [✅] **GELIS1:** Input box'ların düzeltilmesi. Görsel olarak daha uyumlu modern bir tarza çevrilmesi.

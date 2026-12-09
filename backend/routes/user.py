@@ -124,13 +124,25 @@ def get_current_user():
 @login_required
 def add_mark():
     """Add mark/comment to function"""
-    data = request.json
+    data = request.json or {}
     project_id = data.get('project_id')
     function_id = data.get('function_id')
-    user_id = data.get('user_id')
     mark_type = data.get('mark_type')  # 'question', 'unclear', 'incomplete'
     comment = data.get('comment')
-    
+
+    # DZT-18: user_id must come from the session, never from the client.
+    user = get_user_from_session()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    user_id = user['id']
+
+    if not project_id:
+        return jsonify({'error': 'project_id zorunlu'}), 400
+    if not function_id:
+        return jsonify({'error': 'function_id zorunlu'}), 400
+    if not comment:
+        return jsonify({'error': 'comment zorunlu'}), 400
+
     try:
         mark_id = db.execute_insert(
             '''INSERT INTO user_marks 
