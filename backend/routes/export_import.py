@@ -497,12 +497,30 @@ def import_project():
                             tuple(insert_vals)
                         )
         
+        # GELIS22: build the RAG indexes for the imported project automatically,
+        # so the user does not have to trigger "RAG build" manually.
+        # Imported embeddings are kept; the incremental build only fills gaps.
+        rag_status = {'fts_indexed': 0, 'embeddings_started': False, 'error': None}
+        try:
+            rag_status['fts_indexed'] = RagIndex.build_fts(new_project_id)
+        except Exception as e:
+            rag_status['error'] = f'FTS: {e}'
+            logger.warning(f"Import: FTS build failed for project {new_project_id}: {e}")
+        try:
+            RagIndex.build_embeddings_async(new_project_id, user_id=user['id'])
+            rag_status['embeddings_started'] = True
+        except Exception as e:
+            prefix = f"{rag_status['error']}; " if rag_status['error'] else ''
+            rag_status['error'] = f"{prefix}Embeddings: {e}"
+            logger.warning(f"Import: embedding build failed for project {new_project_id}: {e}")
+
         log_audit(user, 'project_imported', 'project', new_project_id, request=request)
-        
+
         return jsonify({
             'project_id': new_project_id,
             'name': new_project_name,
-            'message': f'Proje başarıyla içe aktarıldı: {new_project_name}'
+            'message': f'Proje başarıyla içe aktarıldı: {new_project_name}',
+            'rag': rag_status,
         }), 201
     
     except Exception as e:

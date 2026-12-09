@@ -37,15 +37,22 @@ Amaç: Daha önce analiz edilmiş (AI özetleri, çağrı grafı ve RAG indeksi 
 4. Kayıtlar id yeniden-eşleme ile taşınır: `source_files` → `functions` → `function_calls` (dosyası eşlenemeyen fonksiyonlar ve ucu bulunamayan çağrılar atlanır), ardından `function_embeddings` (`INSERT OR REPLACE`) ve `doc_chunks`.
 5. Fiziksel dosyalar `uploads/project_<yeni_id>` altına kopyalanır.
 
-## 3. Import Sonrası Zorunlu Adım: FTS İndeksi
+## 3. Import Sonrası RAG İndeksi (GELIS22 — otomatik)
 
-Embedding vektörleri dosyayla birlikte gelir, **ancak FTS5 tam metin indeksi ve `doc_chunks` tam metin kaydı import sırasında yeniden kurulmaz** (kod FTS rebuild'i çağırmıyor). Import sonrası:
+Embedding vektörleri dosyayla birlikte gelir. **GELIS22'den itibaren import, FTS5 indeksini kendisi kurar ve eksik embedding'ler için artımlı build'i arka planda başlatır** — kullanıcıdan elle "RAG build" beklenmez.
+
+- `RagIndex.build_fts(new_project_id)` import sonunda senkron çalışır.
+- `RagIndex.build_embeddings_async(new_project_id, user_id=...)` arka planda yalnızca eksik/kirli kayıtları tamamlar; dosyayla gelen embedding'ler korunur.
+- İndeks kurulumu başarısız olsa bile import başarılı sayılır; hata loglanır ve yanıtta `rag.error` alanında döner.
+- Yanıt: `{"project_id": ..., "name": ..., "rag": {"fts_indexed": <satır>, "embeddings_started": <bool>, "error": <null|metin>}}`.
+
+Yine de elle yeniden kurmak isterseniz:
 
 ```
 POST /api/rag/project/<yeni_id>/build     # FTS'i kurar; embeddings zaten geldiği için {"embeddings": false} verilebilir
 ```
 
-Bunu yapmazsanız RAG arama yarı semantik çalışır (LIKE fallback devreye girer). Admin olarak tüm sistem için: `POST /api/rag/admin/rebuild-all`.
+Admin olarak tüm sistem için: `POST /api/rag/admin/rebuild-all`.
 
 ## 4. Sık Sorunanlar
 
