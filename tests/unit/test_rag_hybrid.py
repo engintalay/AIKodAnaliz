@@ -17,9 +17,10 @@ import backend.rag_index as ri
 class HybridFakeDB:
     """RagIndex.search SQL yüzeyinin kaydedici sahtesi."""
 
-    def __init__(self, embed_count=11, fts_count=50):
+    def __init__(self, embed_count=11, fts_count=50, like_rows=None):
         self.embed_count = embed_count
         self.fts_count = fts_count
+        self.like_rows = like_rows or []
         self.captured = []          # (sql_normalized, params)
         self.fts_match_params = []  # sirayla denenen MATCH sorgulari
 
@@ -42,6 +43,9 @@ class HybridFakeDB:
             if ' OR ' in (match_query or ''):
                 return [(2, -8.0)]  # OR denemesinde eslesme var
             return []               # AND bos doner
+        if 'LIKE ?' in norm:
+            # Substring (LIKE) passi: sahte eslesme satirlari varsa dondur.
+            return list(self.like_rows)
         if 'FROM functions f' in norm:
             out = []
             for fid in (params or []):
@@ -128,7 +132,24 @@ class TestHybridSearch(unittest.TestCase):
         # birebir isim eslesmesini ezerdi; simdi f2 listede anlamlı skorla var
         hits = {h['id']: h for h in self._search()}
         self.assertIn(2, hits)
-        self.assertAlmostEqual(hits[2]['score'], 0.4, places=2)
+        # FTS5 agirligi 0.25; tek basina bm25 eslesmesi bu katkiyi verir.
+        self.assertAlmostEqual(hits[2]['score'], 0.25, places=2)
+
+    def test_substring_symbol_match_ranks_first(self):
+        # "IstekPaket" -> "HacizIstekPaket" alt-dize eslesmesi, dogal dil
+        # sorgusundaki vektor gurultusunu yenip ilk sirada olmali.
+        fake = HybridFakeDB(
+            like_rows=[(3, 'HacizIstekPaket', None, 'p', 'HacizIstekPaket.java')]
+        )
+        ri.db = fake
+        hits = ri.RagIndex.search(16, 'IstekPaket nasıl oluşturuluyor', limit=5)
+        self.assertTrue(hits)
+        by_id = {h['id']: h for h in hits}
+        self.assertIn(3, by_id)
+        self.assertGreaterEqual(by_id[3]['score'], 0.3)
+        # Alt-dize eslesmesi, yalniz vektor gurultusu alan ilgisiz satirlari
+        # (ornegin fid=2) geride birakmali.
+        self.assertGreater(by_id[3]['score'], by_id[2]['score'])
 
 
 if __name__ == '__main__':
