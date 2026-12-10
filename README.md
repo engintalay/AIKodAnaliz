@@ -66,6 +66,14 @@ Eski projeyi yeni teknolojiye dönüştürmek için kapsamlı dokümantasyon sa�
 - ✅ **Audit Log**: Login, proje, dosya, sohbet, export gibi tüm işlemlerin kaydı + admin filtre ekranı
 - ✅ **Kullanıcı Yönetimi**: Admin paneli, parola değiştirme, kullanıcı bazlı AI sunucu adresi
 
+### 🏢 Çoklu Kullanıcı / Organizasyon / Ekip (GELIS39–44)
+- ✅ **Organizasyon (tenant)**: Kullanıcı tek org'a bağlı; süper admin tüm org'ları yönetir
+- ✅ **Ekipler**: Org içinde çoklu ekip, `owner/admin/member/viewer` ekip rolleri
+- ✅ **Davetler**: Token'lı davet, Mattermost DM ile gönderim, `/invite?token=...` kabul sayfası
+- ✅ **Parola Sıfırlama**: Token'lı sıfırlama (Mattermost), oturum listeleme/iptal
+- ✅ **Eşzamanlılık**: Optimistic kilit (`projects.version`), proje kilidi + heartbeat, SSE presence, çakışma modalı
+- ✅ **Geriye Dönük Uyumluluk**: Additive migration; eski projeler/izinler çalışmaya devam eder
+
 ### 📦 Taşınabilirlik (GELIS18)
 - ✅ **Export/Import**: Analiz + özetler + RAG indeksi + dosyalar `.aikodanaliz` dosyasında
 - ✅ Tek tıkla dışa/içe aktarma (web ve masaüstü)

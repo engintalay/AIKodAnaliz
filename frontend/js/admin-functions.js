@@ -854,7 +854,7 @@ function renderReport(reportData, errorData) {
 // ============================================
 
 function showAdminPanel() {
-    if (currentUser && currentUser.role === 'admin') {
+    if (currentUser && (currentUser.role === 'admin' || currentUser.is_superadmin)) {
         showSection('adminPanel');
         loadAllUsers();
     } else {
@@ -864,7 +864,7 @@ function showAdminPanel() {
 
 function switchAdminTab(tabName) {
     // Hide all tabs
-    ['usersTab', 'rolesTab', 'auditTab'].forEach(id => {
+    ['usersTab', 'rolesTab', 'auditTab', 'orgsTab', 'teamsTab', 'invitationsTab'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.style.display = 'none';
     });
@@ -1110,6 +1110,16 @@ function loadProjectPermissions() {
     if (!projectId) {
         document.getElementById('permissionsContent').style.display = 'none';
         return;
+    }
+
+    // GELIS42: proje-ekip atamasini hazirla
+    currentProjectId = Number(projectId);
+    if (typeof populateTeamSelects === 'function') populateTeamSelects();
+    const proj = (typeof allProjects !== 'undefined' ? allProjects : []).find(p => p.id === Number(projectId));
+    const teamSel = document.getElementById('teamSelectForProject');
+    if (teamSel) teamSel.value = proj && proj.team_id ? String(proj.team_id) : '';
+    if (typeof loadProjectTeamMembers === 'function') {
+        loadProjectTeamMembers(currentProjectId, proj ? proj.team_id : null);
     }
 
     // First load project users (assigned users)

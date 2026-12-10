@@ -6,16 +6,19 @@ from backend import permission_manager as pm
 
 class TestPermissionManager(unittest.TestCase):
     def test_check_user_project_access_admin_has_full_access(self):
-        with patch.object(pm.db, "execute_query", return_value=[{"role": "admin"}]):
+        responses = [
+            [{"id": 1, "role": "admin", "org_id": 1, "is_superadmin": 0}],
+            [{"id": 10, "admin_id": None, "org_id": 1, "team_id": None}],
+        ]
+        with patch.object(pm.db, "execute_query", side_effect=responses):
             has_access, is_readonly = pm.check_user_project_access(1, 10)
             self.assertTrue(has_access)
             self.assertFalse(is_readonly)
 
     def test_check_user_project_access_project_owner_has_write_access(self):
         responses = [
-            [{"role": "developer"}],
-            [],
-            [{"admin_id": 7}],
+            [{"id": 7, "role": "developer", "org_id": 1, "is_superadmin": 0}],
+            [{"id": 21, "admin_id": 7, "org_id": 1, "team_id": None}],
         ]
 
         with patch.object(pm.db, "execute_query", side_effect=responses):
@@ -25,7 +28,8 @@ class TestPermissionManager(unittest.TestCase):
 
     def test_check_user_project_access_analyzer_always_readonly(self):
         responses = [
-            [{"role": "analyzer"}],
+            [{"id": 3, "role": "analyzer", "org_id": 1, "is_superadmin": 0}],
+            [{"id": 21, "admin_id": 7, "org_id": 1, "team_id": None}],
             [{"read_only": 0}],
         ]
 

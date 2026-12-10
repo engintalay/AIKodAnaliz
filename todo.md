@@ -1,8 +1,40 @@
 # AIKodAnaliz Yapılacaklar (TODO) Listesi
 
-> **Durum (Aralık 2026):** 53 madde tamamlandı, açık madde yok. Tüm maddeler
-> kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
+> **Durum (Aralık 2026):** 59 madde tamamlandı, 0 açık madde (canlıya alma onayı bekliyor).
+> Tüm maddeler kendi branch'inde geliştirilip testler yeşil olunca `main`'e merge edilir.
 > Açık madde işareti: ❌, tamamlanan: ✅.
+
+## 👥 Çoklu Kullanıcı / Organizasyon / Ekip
+
+> Büyük değişiklik: izole geliştirme ortamı kuralı geçerlidir (AGENTS.md).
+> Canlı kod/DB üzerinde geliştirilmez; migration kullanıcı onayı olmadan yapılmaz.
+
+- [✅] **GELIS39:** Organizasyon + ekip veri modeli ve migration. `organizations`,
+  `user_organizations`, `teams`, `team_members`, `invitations`, `password_resets`,
+  `project_locks`, `org_ai_settings`, `schema_migrations` tabloları; `users.org_id`,
+  `users.is_superadmin`, `projects.org_id/team_id/version`, `audit_logs.org_id`
+  kolonları (additive). Varsayılan org + "Genel" ekibi; mevcut 5 kullanıcı ve 14 proje
+  taşınır. Otomatik yedek + satır sayısı doğrulaması. Auth/org bağlamı
+  (`get_current_org`, `org_required`, `superadmin_required`).
+- [✅] **GELIS40:** Yetki katmanı + org/ekip API. `ROLE_PERMISSIONS` →
+  `superadmin/org_admin/developer/analyzer`; `get_user_projects` ve
+  `check_user_project_access` org + ekip + `team_role` hesaba katar.
+  `/api/orgs`, `/api/teams`, `/api/teams/<id>/members`, `/api/invitations`.
+- [✅] **GELIS41:** Mattermost entegrasyonu + davet + parola sıfırlama.
+  `backend/notifications/mattermost.py`; davet/parola linki Mattermost DM ile
+  gönderilir, yapılandırma yoksa link API yanıtında döner. Self-registration anahtarı,
+  oturum listeleme/iptal, profil.
+- [✅] **GELIS42:** Web arayüzü. Navbar org bilgisi/süper admin org seçici,
+  Ekipler paneli, davet modalı, proje kartlarında ekip rozeti, admin panelinde
+  org/ekip/davet sekmeleri, izinler panelinde ekip görünümü. Davet kabul sayfası
+  (`/invite?token=...`) ve hesap oluşturma akışı.
+- [✅] **GELIS43:** Eşzamanlı çalışma. `projects.version` optimistic locking
+  (çakışmada 409), `project_locks` acquire/release/heartbeat, SSE presence
+  ("X düzenliyor"), frontend kilit bandı + çakışma modalı.
+- [✅] **GELIS44:** Test + doküman. `test_organizations.py`,
+  `test_teams.py`, `test_invitations.py`, `test_locks.py`, `test_mattermost.py`,
+  `test_backward_compat.py`; `ARCHITECTURE.md`, `API.md`, `ROLES_AND_PERMISSIONS.md`,
+  `README.md` güncellemesi. **Canlıya alma (`promote.sh`) kullanıcı onayı bekliyor.**
 
 ## 🛠️ Düzeltmeler (DZT)
 - [✅] **DZT-1:** Genel hata düzeltmeleri - 1 

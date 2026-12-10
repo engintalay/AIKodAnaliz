@@ -46,12 +46,40 @@
             </div>
         </div>
 
+        <!-- Invite Acceptance Section (GELIS42) -->
+        <div id="inviteSection" class="section">
+            <div class="login-container">
+                <div class="login-box">
+                    <h1>AIKodAnaliz</h1>
+                    <p class="login-subtitle">Organizasyon daveti</p>
+                    <div id="inviteInfo" style="margin-bottom:12px; color:#555;"></div>
+                    <form id="inviteAcceptForm">
+                        <div class="form-group">
+                            <label>Kullanıcı Adı</label>
+                            <input type="text" id="inviteAcceptUsername" placeholder="kullanıcı adı" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Parola</label>
+                            <input type="password" id="inviteAcceptPassword" placeholder="parola" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-full">Daveti Kabul Et</button>
+                    </form>
+                    <div id="inviteAcceptError" class="error-message" style="display:none;"></div>
+                    <div id="inviteAcceptSuccess" style="display:none; color:#27ae60; margin-top:10px;"></div>
+                </div>
+            </div>
+        </div>
+
         <!-- Navigation -->
         <nav class="navbar" style="display:none;" id="navbar">
             <div class="logo">AIKodAnaliz</div>
             <div class="nav-menu">
                 <span id="userInfo"></span>
+                <span id="orgInfo" class="org-info" style="font-size:0.85rem; color:#555;"></span>
+                <select id="orgSelector" style="display:none; padding:4px 8px; border-radius:4px;"
+                    onchange="switchOrg(this.value)" title="Aktif organizasyon"></select>
                 <a href="#" onclick="loadProjects(); return false;">Projeler</a>
+                <a href="#" id="teamsLink" onclick="showTeamsPanel(); return false;">👥 Ekipler</a>
                 <a href="#" onclick="showGeneralChat(); return false;">💬 Genel Sohbet</a>
                 <a href="#" onclick="showGlobalSearch(); return false;">🔎 Arama</a>
                 <a href="#" onclick="showReport(); return false;">📊 Rapor</a>
@@ -246,6 +274,9 @@
                     <h2 id="projectTitle"></h2>
                     <button class="btn btn-secondary" onclick="goBack()">← Geri</button>
                 </div>
+
+                <!-- GELIS43: kilit / presence bandi -->
+                <div id="projectLockBanner" style="display:none; padding:10px 14px; border-radius:6px; margin-bottom:12px; font-size:14px;"></div>
 
                 <div class="detail-content">
                     <!-- Tabs -->
@@ -703,6 +734,18 @@
                 </div>
             </div>
 
+            <!-- Teams Panel Section (GELIS42) -->
+            <div id="teamsPanel" class="section">
+                <h2>👥 Ekipler</h2>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:15px;">
+                    <button class="btn btn-primary" id="createTeamBtn" onclick="showCreateTeamForm()">+ Yeni Ekip</button>
+                    <button class="btn btn-secondary" id="inviteBtn" onclick="showInviteModal()">✉️ Davet Gönder</button>
+                </div>
+                <div id="teamsList">
+                    <p style="color:#999;">Ekipler yükleniyor...</p>
+                </div>
+            </div>
+
             <!-- Admin Panel Section -->
             <div id="adminPanel" class="section">
                 <h2>⚙️ Yönetim Paneli</h2>
@@ -711,6 +754,9 @@
                 <div class="tabs">
                     <button class="tab-btn active" onclick="switchAdminTab('users')">Kullanıcılar</button>
                     <button class="tab-btn" onclick="switchAdminTab('roles')">Roller</button>
+                    <button class="tab-btn" onclick="switchAdminTab('orgs'); loadAdminOrgs()">🏢 Organizasyonlar</button>
+                    <button class="tab-btn" onclick="switchAdminTab('teams'); loadAdminTeams()">👥 Ekipler</button>
+                    <button class="tab-btn" onclick="switchAdminTab('invitations'); loadAdminInvitations()">✉️ Davetler</button>
                     <button class="tab-btn" onclick="switchAdminTab('audit'); loadAuditLogs()">📜 Audit Logları</button>
                 </div>
 
@@ -768,6 +814,29 @@
                     </div>
                 </div>
 
+                <!-- Organizations Tab (GELIS42) -->
+                <div id="orgsTab" class="tab-content" style="display:none;">
+                    <button class="btn btn-primary" onclick="showCreateOrgForm()">+ Yeni Organizasyon</button>
+                    <div id="adminOrgsList" style="margin-top:15px;">
+                        <p style="color:#999;">Organizasyonlar yükleniyor...</p>
+                    </div>
+                </div>
+
+                <!-- Teams Tab (GELIS42) -->
+                <div id="teamsTab" class="tab-content" style="display:none;">
+                    <div id="adminTeamsList">
+                        <p style="color:#999;">Ekipler yükleniyor...</p>
+                    </div>
+                </div>
+
+                <!-- Invitations Tab (GELIS42) -->
+                <div id="invitationsTab" class="tab-content" style="display:none;">
+                    <button class="btn btn-primary" onclick="showInviteModal()">+ Yeni Davet</button>
+                    <div id="adminInvitationsList" style="margin-top:15px;">
+                        <p style="color:#999;">Davetler yükleniyor...</p>
+                    </div>
+                </div>
+
                 <!-- Audit Logs Tab -->
                 <div id="auditTab" class="tab-content" style="display:none;">
                     <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:15px; align-items:flex-end;">
@@ -819,6 +888,14 @@
                 </div>
 
                 <div id="permissionsContent" style="display:none;">
+                    <div style="margin-bottom: 15px; padding:10px; background:#f0f7ff; border-radius:6px;">
+                        <h4>Proje Ekibi</h4>
+                        <select id="teamSelectForProject">
+                            <option value="">Ekip atanmamış</option>
+                        </select>
+                        <button class="btn btn-primary" onclick="assignProjectTeam()">Ekibi Ata</button>
+                        <div id="projectTeamMembers" style="margin-top:10px; font-size:0.9rem; color:#555;"></div>
+                    </div>
                     <div style="margin-bottom: 15px;">
                         <h4>İzin Ver</h4>
                         <select id="userSelectForPermission">
@@ -843,6 +920,112 @@
     </div>
 
     <!-- Modals -->
+
+    <!-- Project Conflict Modal (GELIS43) -->
+    <div id="projectConflictModal" class="modal">
+        <div class="modal-content" style="max-width: 520px;">
+            <div class="modal-header">
+                <h3>⚠️ Güncelleme Çakışması</h3>
+                <div class="modal-controls">
+                    <button class="close" onclick="closeProjectConflict()">&times;</button>
+                </div>
+            </div>
+            <div>
+                <p id="projectConflictMessage" style="color:#555;"></p>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" onclick="closeProjectConflict()">Kapat</button>
+                <button class="btn btn-primary" onclick="reloadProjectAfterConflict()">En Son Sürümü Yükle</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create Team Modal (GELIS42) -->
+    <div id="createTeamModal" class="modal">
+        <div class="modal-content" style="max-width: 500px;">
+            <div class="modal-header">
+                <h3>Yeni Ekip</h3>
+                <div class="modal-controls">
+                    <button class="close" onclick="hideCreateTeamForm()">&times;</button>
+                </div>
+            </div>
+            <div>
+                <div class="admin-form-group">
+                    <input type="text" id="newTeamName" class="admin-form-input" placeholder="Ekip Adı" required>
+                </div>
+                <div class="admin-form-group">
+                    <input type="text" id="newTeamDesc" class="admin-form-input" placeholder="Açıklama">
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" onclick="hideCreateTeamForm()">İptal</button>
+                <button class="btn btn-primary" onclick="createTeam()">Oluştur</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Invite Modal (GELIS42) -->
+    <div id="inviteModal" class="modal">
+        <div class="modal-content" style="max-width: 500px;">
+            <div class="modal-header">
+                <h3>Davet Gönder</h3>
+                <div class="modal-controls">
+                    <button class="close" onclick="hideInviteModal()">&times;</button>
+                </div>
+            </div>
+            <div>
+                <div class="admin-form-group">
+                    <input type="text" id="inviteUsername" class="admin-form-input" placeholder="Kullanıcı Adı (opsiyonel)">
+                </div>
+                <div class="admin-form-group">
+                    <input type="email" id="inviteEmail" class="admin-form-input" placeholder="E-posta (Mattermost için)">
+                </div>
+                <div class="admin-form-group">
+                    <label>Rol</label>
+                    <select id="inviteRole" class="admin-form-input">
+                        <option value="analyzer">Analizci</option>
+                        <option value="developer">Geliştirici</option>
+                        <option value="admin">Admin</option>
+                    </select>
+                </div>
+                <div class="admin-form-group">
+                    <label>Ekip (opsiyonel)</label>
+                    <select id="inviteTeam" class="admin-form-input">
+                        <option value="">Ekip yok</option>
+                    </select>
+                </div>
+                <div id="inviteResult" style="margin-top:10px; font-size:0.9rem;"></div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" onclick="hideInviteModal()">Kapat</button>
+                <button class="btn btn-primary" onclick="sendInvitation()">Davet Gönder</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create Org Modal (GELIS42) -->
+    <div id="createOrgModal" class="modal">
+        <div class="modal-content" style="max-width: 500px;">
+            <div class="modal-header">
+                <h3>Yeni Organizasyon</h3>
+                <div class="modal-controls">
+                    <button class="close" onclick="hideCreateOrgForm()">&times;</button>
+                </div>
+            </div>
+            <div>
+                <div class="admin-form-group">
+                    <input type="text" id="newOrgName" class="admin-form-input" placeholder="Organizasyon Adı" required>
+                </div>
+                <div class="admin-form-group">
+                    <input type="text" id="newOrgSlug" class="admin-form-input" placeholder="Slug (ör. acme)" required>
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" onclick="hideCreateOrgForm()">İptal</button>
+                <button class="btn btn-primary" onclick="createOrg()">Oluştur</button>
+            </div>
+        </div>
+    </div>
 
     <!-- Create User Modal -->
     <div id="createUserModal" class="modal">
@@ -1096,6 +1279,8 @@
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script src="/static/js/main.js?v=20261125_01"></script>
     <script src="/static/js/admin-functions.js?v=20260424_04"></script>
+    <script src="/static/js/org-functions.js?v=20261209_01"></script>
+    <script src="/static/js/lock-functions.js?v=20261209_02"></script>
 </body>
 
 </html>

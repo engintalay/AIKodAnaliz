@@ -174,6 +174,52 @@ Analizci (10)
 
 ---
 
+## 🏢 Organizasyon ve Ekip Rolleri (GELIS39–43)
+
+Sistem çoklu kiracı (multi-tenant) destekler. Global roller (`admin`,
+`developer`, `analyzer`) korunur; bunlara org ve ekip rolleri eklenir.
+
+### Organizasyon rolleri (`user_organizations.org_role`)
+
+| Rol | Yetkiler |
+|---|---|
+| `admin` | Org içindeki tüm projeleri görür/yönetir, ekip ve davet yönetir |
+| `member` | Org içinde kendisine/ekibine açılan projelere erişir |
+
+### Ekip rolleri (`team_members.team_role`)
+
+| Rol | Proje erişimi |
+|---|---|
+| `owner` | Ekibin tüm projelerinde tam yetki |
+| `admin` | Ekibin tüm projelerinde tam yetki |
+| `member` | Ekibin projelerini görür, salt okuma |
+| `viewer` | Ekibin projelerini görür, salt okuma |
+
+### Süper admin
+
+- `users.is_superadmin = 1` → tüm organizasyonları, ekipleri ve projeleri yönetir.
+- Org seçici ile aktif organizasyon değiştirilebilir (`POST /api/orgs/<id>/select`).
+
+### Erişim çözümleme sırası
+
+1. Süper admin → tam erişim.
+2. Org admin → kendi org'undaki projelerde tam erişim.
+3. Proje sahibi (`projects.admin_id`) → tam erişim.
+4. Açık proje izni (`project_permissions`) → izin düzeyi kadar.
+5. Ekip üyeliği (`projects.team_id`) → ekip rolüne göre (member/viewer salt okuma).
+6. Aksi halde erişim yok.
+
+> Geriye dönük uyumluluk: `org_id`/`team_id` boş olan eski projeler org admin
+> ve süper admin tarafından görülmeye devam eder; `project_permissions` çalışır.
+
+### Eşzamanlı düzenleme
+
+- Bir proje açıldığında kilit alınır (`project_locks`, TTL 120 sn).
+- Başka kullanıcı düzenliyorsa kilit bandı + presence ("X düzenliyor") gösterilir.
+- Kaydetmede `version` uyuşmazlığı → **409** ve çakışma modalı.
+
+---
+
 ## 📝 Ek Bilgiler
 
 - **Demo Kullanıcılar**:

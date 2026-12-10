@@ -91,6 +91,9 @@ function showSection(sectionId) {
 }
 
 function goBack() {
+    if (typeof releaseProjectLock === 'function') {
+        releaseProjectLock();
+    }
     showSection('projectsSection');
     loadProjects();
 }
@@ -391,7 +394,7 @@ function renderProjects() {
 
         card.innerHTML = `
             <div class="project-card-accent" style="background:linear-gradient(90deg, ${rateColor(aiPct)} 0 33.33%, ${rateColor(ragPct)} 33.33% 66.66%, ${rateColor(embPct)} 66.66% 100%);"></div>
-            <h3>${project.name}</h3>
+            <h3>${project.name}${project.team_name ? ` <span class="team-badge" style="font-size:11px; font-weight:500; background:#eef4ff; color:#2c5aa0; border-radius:10px; padding:2px 8px; vertical-align:middle;">👥 ${project.team_name}</span>` : ''}</h3>
             <p>${project.description || 'Açıklama yok'}</p>
             <div class="project-metrics">
                 ${metricRow('AI', aiPct, rateColor(aiPct))}
@@ -429,10 +432,16 @@ async function viewProject(projectId) {
         const project = await response.json();
 
         currentProjectName = project.name || '';
+        currentProjectVersion = project.version == null ? 1 : Number(project.version);
         document.getElementById('projectTitle').textContent = project.name;
         document.getElementById('projectDescriptionInput').value = project.description || '';
         showSection('projectDetailSection');
         switchTab('overview');
+
+        // GELIS43: duzenleme kilidi + presence
+        if (typeof initProjectLock === 'function') {
+            initProjectLock(projectId, currentProjectVersion);
+        }
 
         // Load diagram
         console.log('Loading diagram...');
@@ -475,12 +484,30 @@ async function updateProjectDescription() {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ description: newDescription })
+            body: JSON.stringify({
+                description: newDescription,
+                version: currentProjectVersion
+            })
         });
+
+        if (response.status === 409) {
+            const err = await response.json().catch(() => ({}));
+            if (typeof showProjectConflict === 'function') {
+                showProjectConflict(err);
+            } else {
+                showError('Çakışma', err.error || 'Proje başka bir kullanıcı tarafından güncellendi.');
+            }
+            return;
+        }
 
         if (!response.ok) {
             const err = await response.json();
             throw new Error(err.error || 'Kaydetme hatası');
+        }
+
+        const updated = await response.json().catch(() => ({}));
+        if (updated && updated.version != null) {
+            currentProjectVersion = Number(updated.version);
         }
 
         showSuccess('Başarılı', 'Proje açıklaması güncellendi.');
@@ -5503,12 +5530,18 @@ function checkSession() {
         if (mainContent) mainContent.style.display = 'block';
         document.getElementById('userInfo').textContent = `👤 ${currentUser.username} (${currentUser.role})`;
 
+        // GELIS42: aktif organizasyon bilgisi + secici
+        if (typeof loadOrgContext === 'function') loadOrgContext();
+
         // Show admin/developer links based on role
         const adminLink = document.getElementById('adminLink');
         const permissionsLink = document.getElementById('permissionsLink');
         const uploadLink = document.getElementById('uploadLink');
+        const teamsLink = document.getElementById('teamsLink');
 
-        if (currentUser.role === 'admin') {
+        if (teamsLink) teamsLink.style.display = 'inline-block';
+
+        if (currentUser.role === 'admin' || currentUser.is_superadmin) {
             if (adminLink) adminLink.style.display = 'inline-block';
             if (permissionsLink) permissionsLink.style.display = 'inline-block';
             if (uploadLink) uploadLink.style.display = 'inline-block';
