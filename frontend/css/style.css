@@ -314,6 +314,53 @@ body {
     height: 600px;
 }
 
+/* GELIS45: Mind Map */
+.mindmap-container {
+    background: white;
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+    height: 72vh;
+    min-height: 560px;
+}
+
+.mindmap-status {
+    display: none;
+    font-size: 13px;
+    color: #555;
+    margin-bottom: 0.5rem;
+}
+
+.mindmap-mode-switch {
+    display: inline-flex;
+    gap: 0.25rem;
+    background: #ecf0f1;
+    padding: 3px;
+    border-radius: 8px;
+}
+
+.mindmap-mode-btn {
+    padding: 0.45rem 0.9rem;
+    border-radius: 6px;
+    background: transparent;
+    color: #555;
+}
+
+.mindmap-mode-btn.active {
+    background: #3498db;
+    color: #fff;
+}
+
+.mindmap-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: #555;
+    white-space: nowrap;
+    padding: 0 4px;
+}
+
 /* Tabs */
 .tabs {
     display: flex;
@@ -863,6 +910,10 @@ code {
 
     #diagramContainer {
         height: 400px;
+    }
+
+    .mindmap-container {
+        height: 420px;
     }
 
     .tabs {

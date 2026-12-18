@@ -36,6 +36,23 @@
   `test_backward_compat.py`; `ARCHITECTURE.md`, `API.md`, `ROLES_AND_PERMISSIONS.md`,
   `README.md` güncellemesi. **Canlıya alma (`promote.sh`) kullanıcı onayı bekliyor.**
 
+## 🧠 Mind Map (GELIS45)
+
+- [✅] **GELIS45:** Proje detayında yeni **🧠 Mind Map** sekmesi. İki mod: kod yapısı
+  (proje → paket → dosya → sınıf → fonksiyon; fonksiyonlar varsayılan gizli) ve
+  kavram haritası (mevcut `functions.ai_summary` metinlerinden stopword + Türkçe
+  ek normalizasyonu ve TF-IDF; yeni AI çağrısı yok). Backend:
+  `backend/routes/mindmap.py` (`GET /api/mindmap/project/<id>/`), `backend/app.py`
+  blueprint kaydı. Frontend: `frontend/js/mindmap-functions.js` (Cytoscape,
+  kademeli düğüm açma, arama, zoom/fit, PNG dışa aktarma, fonksiyon detayına
+  geçiş) + stiller. **DB şeması değişmedi, migration gerekmez.** Testler:
+  `tests/unit/test_mindmap.py` (6 test); toplam `pytest tests/ -q` → **284 passed**,
+  `node --check` / `py_compile` temiz. İzole ortam: worktree `GELIS45`, port 5002.
+  **Canlıya alma/merge kullanıcı onayı bekliyor.**
+- [ ] **GELIS46:** AI tabanlı kavram üretimi (kavram adı + açıklama), sonuç cache
+  (`project_mindmaps`) ve async üretim akışı. GELIS45'in heuristic kavram modu
+  korunur; AI modu ek seçenek olarak eklenir.
+
 ## 🛠️ Düzeltmeler (DZT)
 - [✅] **DZT-1:** Genel hata düzeltmeleri - 1 
 - [✅] **DZT-2:** Kullanıcı yetkilerinin düzeltilmesi. Geliştirici rolü ve Anazlici rollerindeki kısıtların uygulanması. 

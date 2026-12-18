@@ -170,6 +170,26 @@ Provider değeri `lmstudio`, `llamacpp`, `vllm` veya `openai` olabilir; hepsi Op
 | GET | `/api/diagram/function/<fid>/callgraph` | Tek fonksiyonun çağrı grafı |
 | POST | `/api/diagram/export/png` | PNG dışa aktarma |
 
+### 6.1 Mind Map (`/api/mindmap` — routes/mindmap.py, GELIS45)
+
+Proje detayındaki **🧠 Mind Map** sekmesi kullanır. DB şeması değişmez; mevcut
+`source_files`, `functions`, `entry_points` ve `functions.ai_summary` verisi kullanılır.
+
+| Metod | Yol | Açıklama |
+|---|---|---|
+| GET | `/api/mindmap/project/<id>/?mode=structure` | Proje → paket → dosya → sınıf hiyerarşisi (varsayılan). Fonksiyonlar gizlidir. |
+| GET | `/api/mindmap/project/<id>/?mode=structure&include_functions=1` | Fonksiyon düğümleri de dahil edilir. |
+| GET | `/api/mindmap/project/<id>/?mode=concepts&limit=30` | AI özetlerinden TF-IDF ile çıkarılan kavramlar ve ilişkili fonksiyonlar. |
+
+- **Yetki:** `check_project_access('read')` (oturum + proje okuma izni).
+- `mode` yalnızca `structure` veya `concepts` olabilir; aksi halde `400`.
+- `max_nodes` (yapı modu, 50–3000) ve `limit` (kavram modu, 5–60) sınırlandırılır.
+- Yanıt: `{ mode, project, nodes:[{id,label,type,parent,meta}], edges:[{source,target}], truncated, stats }`.
+- Kavram modu yeni AI çağrısı yapmaz; stopword + basit Türkçe ek normalizasyonu
+  ve TF-IDF kullanır. AI tabanlı kavram üretimi GELIS46'ya bırakılmıştır.
+- Frontend: `frontend/js/mindmap-functions.js`; kademeli açma (düğüme tıklayınca
+  alt kırılım), arama, zoom/fit, PNG dışa aktarma ve fonksiyon detayına geçiş.
+
 ## 7. Sohbet (`/api/chat` — routes/chat.py)
 
 Ayrıntılı çalışma prensibi: [RAG_AND_CHAT.md](RAG_AND_CHAT.md).

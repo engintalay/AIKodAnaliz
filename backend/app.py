@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config.config import DATABASE_PATH, UPLOAD_DIR, SECRET_KEY, FLASK_HOST, FLASK_PORT, FLASK_DEBUG
 from backend.database import db
-from backend.routes import project, analysis, user, ai_settings, diagram, report, admin_audit, chat, rag, project_files, export_import, global_search
+from backend.routes import project, analysis, user, ai_settings, diagram, report, admin_audit, chat, rag, project_files, export_import, global_search, mindmap
 from backend.routes import org as org_routes
 from backend.routes import auth as auth_routes
 from backend.routes import locks as lock_routes
@@ -70,6 +70,7 @@ app.register_blueprint(analysis.bp)
 app.register_blueprint(user.bp)
 app.register_blueprint(ai_settings.bp)
 app.register_blueprint(diagram.bp)
+app.register_blueprint(mindmap.bp)
 app.register_blueprint(report.bp)
 app.register_blueprint(admin_audit.bp)
 app.register_blueprint(chat.bp)
