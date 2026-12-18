@@ -172,23 +172,36 @@ Provider değeri `lmstudio`, `llamacpp`, `vllm` veya `openai` olabilir; hepsi Op
 
 ### 6.1 Mind Map (`/api/mindmap` — routes/mindmap.py, GELIS45)
 
-Proje detayındaki **🧠 Mind Map** sekmesi kullanır. DB şeması değişmez; mevcut
-`source_files`, `functions`, `entry_points` ve `functions.ai_summary` verisi kullanılır.
+Proje detayındaki **🧠 Mind Map** sekmesi kullanır. İlişki odaklı dört mod sunar.
+DB şeması değişmez; mevcut `function_calls`, `source_files`, `functions`,
+`entry_points` ve `functions.ai_summary` verisi kullanılır.
 
 | Metod | Yol | Açıklama |
 |---|---|---|
-| GET | `/api/mindmap/project/<id>/?mode=structure` | Proje → paket → dosya → sınıf hiyerarşisi (varsayılan). Fonksiyonlar gizlidir. |
-| GET | `/api/mindmap/project/<id>/?mode=structure&include_functions=1` | Fonksiyon düğümleri de dahil edilir. |
-| GET | `/api/mindmap/project/<id>/?mode=concepts&limit=30` | AI özetlerinden TF-IDF ile çıkarılan kavramlar ve ilişkili fonksiyonlar. |
+| GET | `/api/mindmap/project/<id>/?mode=dependencies` | `function_calls` çağrı grafı; en yüksek dereceli merkezli sade alt graf (varsayılan). |
+| GET | `/api/mindmap/project/<id>/?mode=dependencies&focus=<fid>&depth=1` | Belirtilen fonksiyon merkezli bağımlılık alt grafı. |
+| GET | `/api/mindmap/project/<id>/?mode=technology` | Dil, framework/kütüphane, veri katmanı, altyapı ve servisler (kod + package taraması; dosya kanıtı meta'da). |
+| GET | `/api/mindmap/project/<id>/?mode=modules` | En bağlantılı dosyalar arası yerel import ilişkileri (kaynak koddan anlık parsing) + stdlib olmayan en sık harici modüller. |
+| GET | `/api/mindmap/project/<id>/?mode=concepts&limit=12` | AI özetlerinden TF-IDF ile çıkarılan kavramlar ve ilişkili fonksiyonlar. |
 
 - **Yetki:** `check_project_access('read')` (oturum + proje okuma izni).
-- `mode` yalnızca `structure` veya `concepts` olabilir; aksi halde `400`.
-- `max_nodes` (yapı modu, 50–3000) ve `limit` (kavram modu, 5–60) sınırlandırılır.
-- Yanıt: `{ mode, project, nodes:[{id,label,type,parent,meta}], edges:[{source,target}], truncated, stats }`.
-- Kavram modu yeni AI çağrısı yapmaz; stopword + basit Türkçe ek normalizasyonu
-  ve TF-IDF kullanır. AI tabanlı kavram üretimi GELIS46'ya bırakılmıştır.
-- Frontend: `frontend/js/mindmap-functions.js`; kademeli açma (düğüme tıklayınca
-  alt kırılım), arama, zoom/fit, PNG dışa aktarma ve fonksiyon detayına geçiş.
+- `mode` yalnızca `dependencies`, `technology`, `modules`, `concepts` olabilir; aksi halde `400`.
+- Sade görünüm sınırları (bilerek düşük): `limit` varsayılanları dependencies 18,
+  technology 15, modules 12 dosya, concepts 12; tavanlar 20–30 aralığında.
+  `depth` 1–2, `focus` fonksiyon id.
+- Yanıt: `{ mode, project, nodes:[{id,label,type,parent,meta}], edges:[{source,target,type}], truncated, message?, stats }`.
+- Düğüm tipleri: `project`, `entry`, `function`, `external`, `category`, `technology`,
+  `file`, `module`, `concept`. Kenar tipleri: `call_type` değerleri,
+  `contains`, `import`, `related`.
+- Kavram modu yeni AI çağrısı yapmaz; yalnız özet metninden stopword + tanıtıcı
+  filtresi + basit Türkçe ek normalizasyonu ve TF-IDF kullanır; eşik büyüyen
+  projede yükselir. AI tabanlı kavram üretimi GELIS46'ya bırakılmıştır.
+- Import verisi DB'de saklanmaz; `modules` modu `source_files.content` üzerinden
+  anlık import/include parsing yapar (yeni tablo/migration yok).
+- Frontend: `frontend/js/mindmap-functions.js`; graf modlarında deterministik
+  halka yerleşimi (rastgele `cose` kaldırıldı), kavram/teknoloji modlarında
+  radial hiyerarşi + kademeli açma, arama, zoom/fit, PNG dışa aktarma ve
+  fonksiyon detayına geçiş.
 
 ## 7. Sohbet (`/api/chat` — routes/chat.py)
 

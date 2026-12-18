@@ -333,6 +333,7 @@ body {
 
 .mindmap-mode-switch {
     display: inline-flex;
+    flex-wrap: wrap;
     gap: 0.25rem;
     background: #ecf0f1;
     padding: 3px;
@@ -349,16 +350,6 @@ body {
 .mindmap-mode-btn.active {
     background: #3498db;
     color: #fff;
-}
-
-.mindmap-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    color: #555;
-    white-space: nowrap;
-    padding: 0 4px;
 }
 
 /* Tabs */

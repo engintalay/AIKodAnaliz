@@ -38,17 +38,25 @@
 
 ## 🧠 Mind Map (GELIS45)
 
-- [✅] **GELIS45:** Proje detayında yeni **🧠 Mind Map** sekmesi. İki mod: kod yapısı
-  (proje → paket → dosya → sınıf → fonksiyon; fonksiyonlar varsayılan gizli) ve
-  kavram haritası (mevcut `functions.ai_summary` metinlerinden stopword + Türkçe
-  ek normalizasyonu ve TF-IDF; yeni AI çağrısı yok). Backend:
-  `backend/routes/mindmap.py` (`GET /api/mindmap/project/<id>/`), `backend/app.py`
-  blueprint kaydı. Frontend: `frontend/js/mindmap-functions.js` (Cytoscape,
-  kademeli düğüm açma, arama, zoom/fit, PNG dışa aktarma, fonksiyon detayına
-  geçiş) + stiller. **DB şeması değişmedi, migration gerekmez.** Testler:
-  `tests/unit/test_mindmap.py` (6 test); toplam `pytest tests/ -q` → **284 passed**,
-  `node --check` / `py_compile` temiz. İzole ortam: worktree `GELIS45`, port 5002.
-  **Canlıya alma/merge kullanıcı onayı bekliyor.**
+- [✅] **GELIS45:** Proje detayında yeni **🧠 Mind Map** sekmesi. Kullanıcı geri
+  bildirimiyle hiyerarşik kod yapısı haritası tamamen değiştirildi; ilişki odaklı
+  dört mod: **bağımlılıklar** (`function_calls` çağrı grafı, tek merkezli sade
+  alt graf, `focus`+`depth`), **teknoloji** (dil, framework, kütüphane,
+  veri katmanı, altyapı; kod + package taraması), **modüller** (en bağlantılı
+  dosyalar arası import ilişkileri, anlık parsing) ve **kavramlar** (yalnız
+  `functions.ai_summary` metninden stopword + tanıtıcı filtresi + Türkçe ek
+  normalizasyonu + TF-IDF; yeni AI çağrısı yok). İkinci geri bildirimde
+  görünüm sadeleştirildi: düşük düğüm tavanları (18/15/12/12), rastgele `cose`
+  yerine deterministik halka yerleşimi, kavramlarda isim-token'ı ve gürültü
+  temizliği. Backend: `backend/routes/mindmap.py`
+  (`GET /api/mindmap/project/<id>/?mode=...`), `backend/app.py` blueprint kaydı.
+  Frontend: `frontend/js/mindmap-functions.js` (Cytoscape; graf modlarında
+  halka preset, hiyerarşik modlarda radial layout + kademeli açma, arama,
+  zoom/fit, PNG dışa aktarma, fonksiyon detayına geçiş) + stiller.
+  **DB şeması değişmedi, migration
+  gerekmez; import verisi DB'de tutulmaz, anlık parse edilir.** Testler:
+  `tests/unit/test_mindmap.py` (8 test); `node --check` / `py_compile` temiz.
+  İzole ortam: worktree `GELIS45`, port 5002. **Canlıya alma/merge kullanıcı onayı bekliyor.**
 - [ ] **GELIS46:** AI tabanlı kavram üretimi (kavram adı + açıklama), sonuç cache
   (`project_mindmaps`) ve async üretim akışı. GELIS45'in heuristic kavram modu
   korunur; AI modu ek seçenek olarak eklenir.

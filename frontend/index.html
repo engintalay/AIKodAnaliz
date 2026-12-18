@@ -465,19 +465,19 @@
                     <div class="tab-content" id="mindmapTab" style="display:none;">
                         <div class="diagram-controls">
                             <div class="mindmap-mode-switch">
-                                <button class="btn btn-secondary mindmap-mode-btn active" data-mode="structure"
-                                    onclick="setMindMapMode('structure')">🏗️ Kod Yapısı</button>
+                                <button class="btn btn-secondary mindmap-mode-btn active" data-mode="dependencies"
+                                    onclick="setMindMapMode('dependencies')">🔗 Bağımlılıklar</button>
+                                <button class="btn btn-secondary mindmap-mode-btn" data-mode="technology"
+                                    onclick="setMindMapMode('technology')">⚙️ Teknoloji</button>
+                                <button class="btn btn-secondary mindmap-mode-btn" data-mode="modules"
+                                    onclick="setMindMapMode('modules')">📦 Modüller</button>
                                 <button class="btn btn-secondary mindmap-mode-btn" data-mode="concepts"
                                     onclick="setMindMapMode('concepts')">💡 Kavramlar</button>
                             </div>
                             <input type="text" id="mindmapSearch" placeholder="Düğüm ara..." class="search-input"
                                 oninput="searchMindMap(this.value)">
-                            <label class="mindmap-toggle">
-                                <input type="checkbox" id="mindmapShowFunctions" onchange="toggleMindMapFunctions(this.checked)">
-                                Fonksiyonları göster
-                            </label>
-                            <button class="btn btn-secondary" onclick="expandAllMindMap()">➕ Tümünü Aç</button>
-                            <button class="btn btn-secondary" onclick="collapseAllMindMap()">➖ Kapat</button>
+                            <button class="btn btn-secondary mindmap-tree-only" onclick="expandAllMindMap()">➕ Tümünü Aç</button>
+                            <button class="btn btn-secondary mindmap-tree-only" onclick="collapseAllMindMap()">➖ Kapat</button>
                             <button class="btn btn-secondary" onclick="exportMindMap()">📥 PNG Olarak İndir</button>
                             <button class="btn btn-secondary" onclick="zoomMindMap(1.2)">🔍 + Yaklaş</button>
                             <button class="btn btn-secondary" onclick="zoomMindMap(1 / 1.2)">🔍 - Uzaklaş</button>
@@ -1305,7 +1305,7 @@
     <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script src="/static/js/main.js?v=20261125_01"></script>
-    <script src="/static/js/mindmap-functions.js?v=20261218_01"></script>
+    <script src="/static/js/mindmap-functions.js?v=20261218_09"></script>
     <script src="/static/js/admin-functions.js?v=20260424_04"></script>
     <script src="/static/js/org-functions.js?v=20261209_01"></script>
     <script src="/static/js/lock-functions.js?v=20261209_02"></script>
