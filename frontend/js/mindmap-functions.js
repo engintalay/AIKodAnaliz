@@ -1,10 +1,10 @@
 // ============================================
 // GELIS45: Mind Map (akış + ilişki odaklı)
-//   flow | technology | modules | concepts
+//   services | flow | technology | modules | concepts
 // ============================================
 
 let mindmapCy = null;
-let mindmapMode = 'flow';
+let mindmapMode = 'services';
 let mindmapProjectId = null;
 let mindmapData = null;
 let mindmapLoading = false;
@@ -14,11 +14,12 @@ let mindmapExpanded = new Set();
 let mindmapRootId = null;
 let mindmapSearchTerm = '';
 
-const MINDMAP_MODES = ['flow', 'technology', 'modules', 'concepts'];
+const MINDMAP_MODES = ['services', 'flow', 'technology', 'modules', 'concepts'];
 const MINDMAP_GRAPH_MODES = new Set(['flow', 'modules']);
 
 const MINDMAP_NODE_COLORS = {
     project: '#2c3e50',
+    service: '#935116',
     category: '#16a085',
     technology: '#8e44ad',
     package: '#7f8c8d',
@@ -155,6 +156,7 @@ function renderMindMap(data) {
         isEntry: !!(node.meta && node.meta.is_entry),
         isCenter: !!(node.meta && node.meta.is_center),
         isMainPath: !!(node.meta && node.meta.is_main_path),
+        isServiceEntry: !!(node.meta && node.meta.is_service_entry),
         depth: node.meta && typeof node.meta.depth === 'number' ? node.meta.depth : 0,
         meta: node.meta || {}
     }));
@@ -359,7 +361,7 @@ function mindmapStyle() {
             style: {
                 'background-color': typeColor(type),
                 ...(type === 'project' ? { 'font-size': '14px', 'font-weight': 'bold', 'padding': '14px' } : {}),
-                ...(type === 'category' || type === 'technology' ? { 'font-size': '12px', 'font-weight': 'bold' } : {})
+                ...(type === 'category' || type === 'technology' || type === 'service' ? { 'font-size': '12px', 'font-weight': 'bold' } : {})
             }
         })),
         {
@@ -369,6 +371,10 @@ function mindmapStyle() {
         {
             selector: 'node.mainpath',
             style: { 'border-color': '#f1c40f', 'border-width': '5px' }
+        },
+        {
+            selector: 'node.serviceentry',
+            style: { 'border-color': '#8e44ad', 'border-width': '5px' }
         },
         {
             selector: 'node.collapsed',
@@ -429,6 +435,7 @@ function drawMindMap() {
                 node.type,
                 node.isCenter ? 'center' : '',
                 node.isMainPath ? 'mainpath' : '',
+                node.isServiceEntry ? 'serviceentry' : '',
                 !isGraph && childCount > 0 && !mindmapExpanded.has(node.id) ? 'collapsed' : ''
             ].filter(Boolean).join(' ');
             return {
@@ -540,7 +547,10 @@ function drawMindMap() {
 function updateMindMapStatus(data) {
     const stats = data.stats || {};
     let text = '';
-    if (data.mode === 'flow') {
+    if (data.mode === 'services') {
+        text = `${stats.services || 0} servis, ${stats.shown_methods || 0} metot, ` +
+            `${stats.entry_services || 0} servis giriş noktası içeriyor`;
+    } else if (data.mode === 'flow') {
         text = `${stats.shown_functions || 0}/${stats.functions || 0} akış adımı, ` +
             `derinlik ${stats.max_depth || 0}, ana yol ${stats.main_path_length || 0} adım`;
     } else if (data.mode === 'technology') {

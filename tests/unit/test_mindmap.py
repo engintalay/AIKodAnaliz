@@ -78,6 +78,25 @@ class TestMindMap(unittest.TestCase):
         db.execute_update('DELETE FROM source_files WHERE project_id = ?', (self.project_id,))
         db.execute_update('DELETE FROM projects WHERE id = ?', (self.project_id,))
 
+    def test_services_mode(self):
+        resp = self.client.get(
+            f'/api/mindmap/project/{self.project_id}/?mode=services'
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        data = resp.get_json()
+        self.assertEqual(data['mode'], 'services')
+        service_nodes = [n for n in data['nodes'] if n['type'] == 'service']
+        self.assertGreaterEqual(len(service_nodes), 2)
+        labels = {n['label'] for n in service_nodes}
+        self.assertTrue(labels & {'AuthService', 'ProjectService'})
+        root_id = f'project:{self.project_id}'
+        linked = {e['target'] for e in data['edges'] if e['source'] == root_id}
+        for node in service_nodes:
+            self.assertEqual(node['parent'], root_id)
+            self.assertIn(node['id'], linked)
+        self.assertTrue(any(n['type'] in ('function', 'entry')
+                            for n in data['nodes']))
+
     def test_flow_mode(self):
         resp = self.client.get(
             f'/api/mindmap/project/{self.project_id}/?mode=flow'

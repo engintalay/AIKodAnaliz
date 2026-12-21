@@ -178,17 +178,18 @@ DB şeması değişmez; mevcut `function_calls`, `source_files`, `functions`,
 
 | Metod | Yol | Açıklama |
 |---|---|---|
-| GET | `/api/mindmap/project/<id>/?mode=flow` | Kökten (entry / en ulaşılabilir düğüm) derinlik katmanlı çağrı akışı; ana yol kenarları `main:true`, düğüm meta'sında `depth`/`is_main_path` (varsayılan). `mode=dependencies` alias kabul edilir. |
+| GET | `/api/mindmap/project/<id>/?mode=services` | Servis giriş noktaları genel bakışı: proje → servis sınıfları (`*Service`/`*Servis`/`*Skeleton`/`*Client`/`*Task` vb. desen + entry kökleri) → en yoğun metotlar (varsayılan). |
+| GET | `/api/mindmap/project/<id>/?mode=flow` | Kökten (entry / servis metodu / en ulaşılabilir düğüm) derinlik katmanlı çağrı akışı; ana yol kenarları `main:true`, düğüm meta'sında `depth`/`is_main_path`/`is_service_entry`. `mode=dependencies` alias kabul edilir. |
 | GET | `/api/mindmap/project/<id>/?mode=flow&focus=<fid>&depth=4` | Belirtilen fonksiyondan başlayan çağrı akışı. |
 | GET | `/api/mindmap/project/<id>/?mode=technology` | Dil, framework/kütüphane, veri katmanı, altyapı ve servisler (kod + package taraması; dosya kanıtı meta'da). |
 | GET | `/api/mindmap/project/<id>/?mode=modules` | En bağlantılı dosyalar arası yerel import ilişkileri (kaynak koddan anlık parsing) + stdlib olmayan en sık harici modüller. |
 | GET | `/api/mindmap/project/<id>/?mode=concepts&limit=12` | AI özetlerinden TF-IDF ile çıkarılan kavramlar ve ilişkili fonksiyonlar. |
 
 - **Yetki:** `check_project_access('read')` (oturum + proje okuma izni).
-- `mode` yalnızca `flow`, `technology`, `modules`, `concepts` olabilir
+- `mode` yalnızca `services`, `flow`, `technology`, `modules`, `concepts` olabilir
   (`dependencies` → `flow` alias); aksi halde `400`.
-- Sade görünüm sınırları (bilerek düşük): `limit` varsayılanları flow 20,
-  technology 15, modules 12 dosya, concepts 12; tavanlar 20–40 aralığında.
+- Sade görünüm sınırları (bilerek düşük): `limit` varsayılanları services 12 servis,
+  flow 20, technology 15, modules 12 dosya, concepts 12; tavanlar 20–40 aralığında.
   `depth` (flow) 1–6 varsayılan 4, `focus` fonksiyon id.
 - Yanıt: `{ mode, project, nodes:[{id,label,type,parent,meta}], edges:[{source,target,type}], truncated, message?, stats }`.
 - Düğüm tipleri: `project`, `entry`, `function`, `external`, `category`, `technology`,

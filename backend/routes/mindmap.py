@@ -1,6 +1,7 @@
 """Mind map verisi: akış ve ilişki odaklı proje haritası.
 
-GELIS45 (revizyon 2): proje detayındaki "Mind Map" sekmesi dört mod sunar.
+GELIS45 (revizyon 3): proje detayındaki "Mind Map" sekmesi beş mod sunar.
+- services   : servis giriş noktaları genel bakışı (proje -> servis -> metot)
 - flow       : kökten derinlik katmanlı çağrı akışı + ana yol
                (`dependencies` alias olarak kabul edilir)
 - technology   : dil, framework/kütüphane, veri katmanı, altyapı ve servisler
@@ -21,12 +22,13 @@ from backend.permission_manager import check_project_access
 
 bp = Blueprint('mindmap', __name__, url_prefix='/api/mindmap')
 
-MODES = ('flow', 'technology', 'modules', 'concepts')
+MODES = ('services', 'flow', 'technology', 'modules', 'concepts')
 MODE_ALIASES = {'dependencies': 'flow'}
-DEFAULT_MODE = 'flow'
+DEFAULT_MODE = 'services'
 
 # Sade görünüm sınırları: varsayılanlar bilerek küçük. Kullanıcı limit/depth
 # parametreleriyle genişletebilir ama tavanlar da düşük tutulur.
+DEFAULT_SERVICE_LIMIT = 12
 DEFAULT_FLOW_NODES = 20
 DEFAULT_FLOW_DEPTH = 4
 DEFAULT_TECHNOLOGY_NODES = 15
@@ -184,6 +186,21 @@ _LANGUAGE_LABELS = {
     'markdown': 'Markdown', 'md': 'Markdown', 'go': 'Go', 'rust': 'Rust',
     'csharp': 'C#', 'cpp': 'C++', 'c': 'C', 'ruby': 'Ruby',
 }
+
+# Servis adayı sınıf desenleri: `EHacizServis`, `AuthService`, `*Skeleton`,
+# `*Client`, `*Worker`, `*Task` gibi giriş noktası olma ihtimali yüksek adlar.
+_SERVICE_RE = re.compile(
+    r'(Servis|Service|Skeleton|Client|Worker|Controller|Resource|Endpoint|'
+    r'Handler|Manager|Processor|Engine|Facade|Factory|Server|Listener|'
+    r'Scheduler|Task|Job|Provider|View|Callback)S?$', re.I)
+_SERVICE_ANYWHERE_RE = re.compile(r'(Servis|Service)', re.I)
+MAX_METHODS_PER_SERVICE = 3
+
+
+def _is_service_name(name):
+    text = str(name or '')
+    return bool(_SERVICE_RE.search(text) or _SERVICE_ANYWHERE_RE.search(text))
+
 
 _IMPORT_PATTERNS = (
     re.compile(r'^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*)\s*;', re.M),
@@ -349,7 +366,18 @@ def _build_flow(project_id, project_name, limit, depth, focus=None):
         entries = [fid for fid, row in by_id.items() if row['is_entry'] and fid in outgoing]
         zero_in = [fid for fid in by_id if fid in outgoing and not incoming.get(fid)]
         zero_in.sort(key=lambda fid: (-len(outgoing[fid]), fid))
-        candidates = list(dict.fromkeys(entries + zero_in[:20]))
+        # Servis sınıflarının en yoğun metodu da kök adayıdır: servisler
+        # entry point olarak görünür (`*Service`, `*Skeleton` vb.).
+        service_best = {}
+        for fid, row in by_id.items():
+            class_name = row['class_name'] or (
+                row['function_name'] if not row['class_name'] else '')
+            if fid in outgoing and _is_service_name(class_name):
+                current = service_best.get(class_name)
+                if current is None or len(outgoing[fid]) > len(outgoing[current]):
+                    service_best[class_name] = fid
+        candidates = list(dict.fromkeys(
+            entries + list(service_best.values()) + zero_in[:20]))
         if not candidates:
             candidates = [max(outgoing, key=lambda fid: (len(outgoing[fid]), -fid))]
         root = max(
@@ -448,6 +476,9 @@ def _build_flow(project_id, project_name, limit, depth, focus=None):
                 'is_root': fid == root,
                 'is_center': fid == root,
                 'is_main_path': fid in main_set,
+                'is_service_entry': bool(
+                    fid == root and _is_service_name(
+                        row['class_name'] or row['function_name'])),
                 'function_type': row['package_name'],
                 'summary': _summary_excerpt(row['ai_summary']),
                 'is_entry': bool(row['is_entry']),
@@ -483,6 +514,177 @@ def _build_flow(project_id, project_name, limit, depth, focus=None):
             'max_depth': max((dist[f] for f in selected), default=0),
             'main_path_length': len(main_path),
             'reachable': len(dist),
+        },
+    }
+
+def _build_services(project_id, project_name, limit):
+    """Servis odaklı genel bakış: proje -> servisler -> metotlar.
+
+    Servis adayı: adı servis deseni taşıyan sınıflar (`*Service`, `*Servis`,
+    `*Skeleton`, `*Client`, `*Worker`, `*Task` vb.), sınıfı boş ama adı
+    büyük harfle başlayan eşdeğer fonksiyon grupları ve (aday azsa)
+    entry point sınıfları. Amaç projeyi bir bakışta özetlemek: hangi
+    servisler var, hangilerinin entry'si var, en yoğun metotları neler.
+    """
+    functions = _function_rows(project_id)
+    root = _root(project_id, project_name)
+    if not functions:
+        return {
+            'mode': 'services',
+            'project': {'id': project_id, 'name': project_name},
+            'nodes': [root], 'edges': [], 'truncated': False,
+            'message': 'Servis çıkarılacak fonksiyon bulunamadı.',
+            'stats': {'services': 0, 'service_candidates': 0, 'shown_methods': 0},
+        }
+
+    by_id = {row['id']: row for row in functions}
+    outgoing = defaultdict(set)
+    shown_call_edges = []
+    for row in db.execute_query(
+        '''SELECT caller_function_id, callee_function_id, call_type
+           FROM function_calls WHERE project_id = ?''',
+        (project_id,),
+    ):
+        caller, callee = row['caller_function_id'], row['callee_function_id']
+        if caller in by_id and callee in by_id and caller != callee:
+            outgoing[caller].add(callee)
+            shown_call_edges.append((caller, callee, row['call_type']))
+
+    entities = {}
+
+    def add_entity(label, func_ids, pseudo=False):
+        key = _tech_key(label)
+        entry = entities.setdefault(key, {
+            'label': label, 'func_ids': set(), 'pseudo': pseudo,
+        })
+        entry['func_ids'].update(func_ids)
+        entry['pseudo'] = entry['pseudo'] or pseudo
+
+    by_class = defaultdict(list)
+    classless = defaultdict(list)
+    for row in functions:
+        if row['class_name']:
+            by_class[row['class_name']].append(row['id'])
+        elif row['function_name'] and row['function_name'][:1].isupper():
+            classless[row['function_name']].append(row['id'])
+
+    for class_name, fids in by_class.items():
+        if _is_service_name(class_name):
+            add_entity(class_name, fids)
+    for name, fids in classless.items():
+        if _is_service_name(name) or any(by_id[f]['is_entry'] for f in fids):
+            add_entity(name, fids, pseudo=True)
+
+    if len(entities) < 3:
+        for class_name, fids in by_class.items():
+            if any(by_id[f]['is_entry'] for f in fids):
+                add_entity(class_name, fids)
+        for class_name, fids in sorted(by_class.items(), key=lambda kv: -len(kv[1]))[:5]:
+            add_entity(class_name, fids)
+
+    if not entities:
+        return {
+            'mode': 'services',
+            'project': {'id': project_id, 'name': project_name},
+            'nodes': [root], 'edges': [], 'truncated': False,
+            'message': 'Servis adayı sınıf bulunamadı.',
+            'stats': {'services': 0, 'service_candidates': 0, 'shown_methods': 0},
+        }
+
+    def entity_score(entry):
+        fids = entry['func_ids']
+        has_entry = any(by_id[f]['is_entry'] for f in fids)
+        out_calls = sum(len(outgoing.get(f, ())) for f in fids)
+        return (has_entry, out_calls, len(fids))
+
+    ranked = sorted(entities.values(), key=lambda e: (
+        tuple(-v if isinstance(v, int) else not v for v in entity_score(e)),
+        e['label'].lower(),
+    ))[:limit]
+
+    nodes = [root]
+    edges = []
+    shown_methods = {}
+    method_owner = {}
+
+    def method_node(fid):
+        if fid in shown_methods:
+            return shown_methods[fid]
+        row = by_id[fid]
+        node = {
+            'id': f'fn:{fid}',
+            'label': _function_label(row),
+            'type': 'entry' if row['is_entry'] else 'function',
+            'parent': None,
+            'meta': {
+                'function_id': fid,
+                'summary': _summary_excerpt(row['ai_summary']),
+                'is_entry': bool(row['is_entry']),
+                'out_calls': len(outgoing.get(fid, ())),
+            },
+        }
+        shown_methods[fid] = node
+        nodes.append(node)
+        return node
+
+    entry_services = 0
+    for entry in ranked:
+        svc_key = _tech_key(entry['label'])
+        svc_id = f'svc:{svc_key}'
+        has_entry = any(by_id[f]['is_entry'] for f in entry['func_ids'])
+        entry_services += 1 if has_entry else 0
+        nodes.append({
+            'id': svc_id,
+            'label': entry['label'],
+            'type': 'service',
+            'parent': root['id'],
+            'meta': {
+                'function_count': len(entry['func_ids']),
+                'out_calls': sum(len(outgoing.get(f, ())) for f in entry['func_ids']),
+                'has_entry': bool(has_entry),
+            },
+        })
+        edges.append({'source': root['id'], 'target': svc_id, 'type': 'contains'})
+
+        fids = entry['func_ids']
+        if entry['pseudo'] and len(fids) == 1:
+            only = next(iter(fids))
+            methods = sorted(outgoing.get(only, ()),
+                             key=lambda f: (-len(outgoing.get(f, ())), f))
+        else:
+            methods = sorted(
+                fids,
+                key=lambda f: (not by_id[f]['is_entry'],
+                               -len(outgoing.get(f, ())), f),
+            )
+        for fid in methods[:MAX_METHODS_PER_SERVICE]:
+            node = method_node(fid)
+            if node['parent'] is None:
+                node['parent'] = svc_id
+                method_owner[fid] = svc_id
+            edges.append({'source': svc_id, 'target': node['id'], 'type': 'contains'})
+
+    seen_calls = set()
+    for caller, callee, call_type in shown_call_edges:
+        if caller in shown_methods and callee in shown_methods:
+            if (caller, callee) in seen_calls:
+                continue
+            seen_calls.add((caller, callee))
+            edges.append({
+                'source': f'fn:{caller}', 'target': f'fn:{callee}',
+                'type': call_type or 'call',
+            })
+
+    return {
+        'mode': 'services',
+        'project': {'id': project_id, 'name': project_name},
+        'nodes': nodes, 'edges': edges,
+        'truncated': len(ranked) < len(entities),
+        'stats': {
+            'services': len(ranked),
+            'service_candidates': len(entities),
+            'shown_methods': len(shown_methods),
+            'entry_services': entry_services,
         },
     }
 
@@ -857,7 +1059,11 @@ def get_mindmap(project_id):
     project_name = project_rows[0]['name']
 
     try:
-        if mode == 'flow':
+        if mode == 'services':
+            limit = _clamp(request.args.get('limit', type=int),
+                           DEFAULT_SERVICE_LIMIT, 5, 20)
+            payload = _build_services(project_id, project_name, limit)
+        elif mode == 'flow':
             limit = _clamp(request.args.get('limit', type=int),
                            DEFAULT_FLOW_NODES, 5, 40)
             depth = _clamp(request.args.get('depth', type=int), DEFAULT_FLOW_DEPTH, 1, 6)

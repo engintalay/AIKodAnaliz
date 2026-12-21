@@ -40,7 +40,8 @@
 
 - [✅] **GELIS45:** Proje detayında yeni **🧠 Mind Map** sekmesi. Kullanıcı geri
   bildirimiyle hiyerarşik kod yapısı haritası tamamen değiştirildi; ilişki odaklı
-  dört mod: **akış** (`function_calls` üzerinden kökten derinlik katmanlı çağrı
+  beş mod: **servisler** (servis deseni taşıyan sınıflar giriş noktası olarak,
+  proje → servis → metot genel bakışı), **akış** (`function_calls` üzerinden kökten derinlik katmanlı çağrı
   akışı, ana yol vurgusu, `focus`+`depth`), **teknoloji** (dil, framework, kütüphane,
   veri katmanı, altyapı; kod + package taraması), **modüller** (en bağlantılı
   dosyalar arası import ilişkileri, anlık parsing) ve **kavramlar** (yalnız
@@ -50,7 +51,10 @@
   yerine deterministik halka yerleşimi, kavramlarda isim-token'ı ve gürültü
   temizliği. Üçüncü geri bildirimde statik komşuluk grafı yerine **akış**
   çıkarıldı: kökten soldan sağa derinlik katmanları, her düğümden ≤3 çocuk,
-  en uzun zincir kırmızı ana yol. Backend: `backend/routes/mindmap.py`
+  en uzun zincir kırmızı ana yol. Dördüncü geri bildirimde **servisler**
+  varsayılan bakış oldu: `*Service/*Servis/*Skeleton/*Client/*Task` desenli
+  sınıflar ve servis metotları akışta kök adayı olarak giriş noktası işaretlenir.
+  Backend: `backend/routes/mindmap.py`
   (`GET /api/mindmap/project/<id>/?mode=...`), `backend/app.py` blueprint kaydı.
   Frontend: `frontend/js/mindmap-functions.js` (Cytoscape; graf modlarında
   halka preset, hiyerarşik modlarda radial layout + kademeli açma, arama,
