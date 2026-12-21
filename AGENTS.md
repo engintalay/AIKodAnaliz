@@ -34,7 +34,7 @@ OpenCode bu kurallara uyar.
   2. `git switch main && git pull`
   3. `git merge <TODO-ID>`
   4. Çakışma/hata yoksa `git push origin main`
-  5. Branch silinir (isteğe bağlı, kullanıcıya sorulur).
+  5. Branch **silinmez**. Kullanıcı ayrıca ve açıkça söylemeden yerel veya uzak (`origin`) hiçbir branch silinmez; merge sonrası da branch'ler korunur.
 - Onay gelmeden sadece branch üzerinde çalışılır; `main`'e dokunulmaz.
 
 ## Commit Kuralları
