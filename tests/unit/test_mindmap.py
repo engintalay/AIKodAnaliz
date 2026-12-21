@@ -78,33 +78,40 @@ class TestMindMap(unittest.TestCase):
         db.execute_update('DELETE FROM source_files WHERE project_id = ?', (self.project_id,))
         db.execute_update('DELETE FROM projects WHERE id = ?', (self.project_id,))
 
-    def test_dependencies_mode(self):
+    def test_flow_mode(self):
         resp = self.client.get(
-            f'/api/mindmap/project/{self.project_id}/?mode=dependencies'
+            f'/api/mindmap/project/{self.project_id}/?mode=flow'
         )
         self.assertEqual(resp.status_code, 200, resp.data)
         data = resp.get_json()
-        self.assertEqual(data['mode'], 'dependencies')
+        self.assertEqual(data['mode'], 'flow')
         self.assertEqual(data['stats']['calls'], 3)
         self.assertGreater(data['stats']['edges'], 0)
-        # Sade görünüm: varsayılan tek merkez ve en fazla 18 fonksiyon.
-        self.assertEqual(len(data['stats']['centers']), 1)
-        self.assertLessEqual(data['stats']['shown_functions'], 18)
-        self.assertTrue(any(node['type'] == 'entry' for node in data['nodes']))
-        node_ids = {node['id'] for node in data['nodes']}
+        # Akış: tek kök, en fazla 20 adım, ana yol en az 2 adım.
+        self.assertEqual(len(data['stats']['roots']), 1)
+        self.assertLessEqual(data['stats']['shown_functions'], 20)
+        self.assertGreaterEqual(data['stats']['main_path_length'], 2)
+        self.assertTrue(any(node['meta'].get('is_root') for node in data['nodes']))
+        self.assertTrue(any(node['meta'].get('is_main_path') for node in data['nodes']))
+        self.assertTrue(any(edge.get('main') for edge in data['edges']))
+        depth = {node['id']: node['meta']['depth'] for node in data['nodes']}
+        node_ids = set(depth)
         for edge in data['edges']:
             self.assertIn(edge['source'], node_ids)
             self.assertIn(edge['target'], node_ids)
+            # Akış kenarları yalnızca bir sonraki katmana gider.
+            self.assertEqual(depth[edge['target']], depth[edge['source']] + 1)
             self.assertEqual(edge['type'], 'unqualified_call')
 
-    def test_dependencies_focus(self):
+    def test_flow_alias_and_focus(self):
         resp = self.client.get(
             f'/api/mindmap/project/{self.project_id}/?mode=dependencies'
             f'&focus={self.function_ids[3]}&depth=1'
         )
         self.assertEqual(resp.status_code, 200, resp.data)
         data = resp.get_json()
-        self.assertEqual(data['stats']['centers'], [self.function_ids[3]])
+        self.assertEqual(data['mode'], 'flow')
+        self.assertEqual(data['stats']['roots'], [self.function_ids[3]])
         self.assertIn(f'fn:{self.function_ids[3]}', {n['id'] for n in data['nodes']})
 
     def test_technology_mode(self):

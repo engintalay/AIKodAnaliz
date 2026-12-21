@@ -1,10 +1,10 @@
 // ============================================
-// GELIS45: Mind Map (ilişki odaklı)
-//   dependencies | technology | modules | concepts
+// GELIS45: Mind Map (akış + ilişki odaklı)
+//   flow | technology | modules | concepts
 // ============================================
 
 let mindmapCy = null;
-let mindmapMode = 'dependencies';
+let mindmapMode = 'flow';
 let mindmapProjectId = null;
 let mindmapData = null;
 let mindmapLoading = false;
@@ -14,8 +14,8 @@ let mindmapExpanded = new Set();
 let mindmapRootId = null;
 let mindmapSearchTerm = '';
 
-const MINDMAP_MODES = ['dependencies', 'technology', 'modules', 'concepts'];
-const MINDMAP_GRAPH_MODES = new Set(['dependencies', 'modules']);
+const MINDMAP_MODES = ['flow', 'technology', 'modules', 'concepts'];
+const MINDMAP_GRAPH_MODES = new Set(['flow', 'modules']);
 
 const MINDMAP_NODE_COLORS = {
     project: '#2c3e50',
@@ -154,6 +154,8 @@ function renderMindMap(data) {
         summary: (node.meta && node.meta.summary) || '',
         isEntry: !!(node.meta && node.meta.is_entry),
         isCenter: !!(node.meta && node.meta.is_center),
+        isMainPath: !!(node.meta && node.meta.is_main_path),
+        depth: node.meta && typeof node.meta.depth === 'number' ? node.meta.depth : 0,
         meta: node.meta || {}
     }));
     const nodeIds = new Set(mindmapAllNodes.map(node => node.id));
@@ -163,7 +165,8 @@ function renderMindMap(data) {
             source: String(edge.source),
             target: String(edge.target),
             type: edge.type || 'call',
-            label: edge.label || ''
+            label: edge.label || '',
+            main: !!edge.main
         }));
 
     mindmapExpanded = new Set([mindmapRootId]);
@@ -302,6 +305,32 @@ function computeGraphPositions(nodes, edges) {
     return positions;
 }
 
+// Akış yerleşimi: x = çağrı derinliği (soldan sağa yürütme yönü),
+// aynı katmandakiler dikeyde ortalanır; ana yol düğümü her katmanda üstte.
+function computeFlowPositions(nodes) {
+    const positions = new Map();
+    const byDepth = new Map();
+    nodes.forEach(node => {
+        const depth = node.data.depth || 0;
+        if (!byDepth.has(depth)) byDepth.set(depth, []);
+        byDepth.get(depth).push(node);
+    });
+    byDepth.forEach((column, depth) => {
+        column.sort((a, b) => {
+            const mainA = a.data.isMainPath ? 0 : 1;
+            const mainB = b.data.isMainPath ? 0 : 1;
+            return mainA - mainB || a.data.fullLabel.localeCompare(b.data.fullLabel, 'tr');
+        });
+        column.forEach((node, index) => {
+            positions.set(node.data.id, {
+                x: depth * 340,
+                y: (index - (column.length - 1) / 2) * 115
+            });
+        });
+    });
+    return positions;
+}
+
 function mindmapStyle() {
     const typeColor = type => MINDMAP_NODE_COLORS[type] || MINDMAP_NODE_COLORS.function;
     return [
@@ -338,6 +367,10 @@ function mindmapStyle() {
             style: { 'border-color': '#f1c40f', 'border-width': '5px' }
         },
         {
+            selector: 'node.mainpath',
+            style: { 'border-color': '#f1c40f', 'border-width': '5px' }
+        },
+        {
             selector: 'node.collapsed',
             style: { 'border-style': 'dashed', 'border-width': '3px' }
         },
@@ -368,6 +401,10 @@ function mindmapStyle() {
             selector: 'edge.evidence',
             style: { 'line-color': '#8e44ad', 'target-arrow-color': '#8e44ad', 'width': 2.5 }
         },
+        {
+            selector: 'edge.main',
+            style: { 'line-color': '#c0392b', 'target-arrow-color': '#c0392b', 'width': 4 }
+        },
         { selector: 'node.dimmed', style: { 'opacity': 0.2 } },
         { selector: 'edge.dimmed', style: { 'opacity': 0.1 } },
         { selector: 'node.highlighted', style: { 'border-color': '#f39c12', 'border-width': '4px' } },
@@ -391,6 +428,7 @@ function drawMindMap() {
             const classes = [
                 node.type,
                 node.isCenter ? 'center' : '',
+                node.isMainPath ? 'mainpath' : '',
                 !isGraph && childCount > 0 && !mindmapExpanded.has(node.id) ? 'collapsed' : ''
             ].filter(Boolean).join(' ');
             return {
@@ -402,6 +440,8 @@ function drawMindMap() {
                     functionId: node.functionId,
                     summary: node.summary,
                     isEntry: node.isEntry,
+                    isMainPath: node.isMainPath,
+                    depth: node.depth,
                     hasChildren: childCount > 0
                 },
                 classes: classes
@@ -418,12 +458,14 @@ function drawMindMap() {
                 type: edge.type,
                 label: edge.label
             },
-            classes: edge.type
+            classes: edge.type + (edge.main ? ' main' : '')
         }));
 
     let layout;
     if (isGraph) {
-        const positions = computeGraphPositions(nodes, edges);
+        const positions = mindmapMode === 'flow'
+            ? computeFlowPositions(nodes)
+            : computeGraphPositions(nodes, edges);
         layout = {
             name: 'preset',
             positions: node => positions.get(node.id()) || { x: 0, y: 0 },
@@ -498,9 +540,9 @@ function drawMindMap() {
 function updateMindMapStatus(data) {
     const stats = data.stats || {};
     let text = '';
-    if (data.mode === 'dependencies') {
-        text = `${stats.shown_functions || 0}/${stats.functions || 0} fonksiyon, ` +
-            `${stats.edges || 0}/${stats.calls || 0} çağrı bağı`;
+    if (data.mode === 'flow') {
+        text = `${stats.shown_functions || 0}/${stats.functions || 0} akış adımı, ` +
+            `derinlik ${stats.max_depth || 0}, ana yol ${stats.main_path_length || 0} adım`;
     } else if (data.mode === 'technology') {
         text = `${stats.technologies || 0} teknoloji, ${stats.categories || 0} kategori, ` +
             `${stats.files || 0} dosya tarandı`;
@@ -512,7 +554,9 @@ function updateMindMapStatus(data) {
     }
     if (data.message) text = data.message;
     if (data.truncated) text += ' (görünüm sınırlandı)';
-    if (MINDMAP_GRAPH_MODES.has(data.mode)) {
+    if (data.mode === 'flow') {
+        text += ' · Soldan sağa çağrı akışı, kırmızı çizgi ana yol';
+    } else if (MINDMAP_GRAPH_MODES.has(data.mode)) {
         text += ' · Fonksiyona tıklayınca detay açılır';
     } else {
         text += ' · Alt kırılım için düğüme tıklayın';

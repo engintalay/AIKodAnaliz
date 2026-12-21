@@ -1,7 +1,8 @@
-"""Mind map verisi: ilişki odaklı proje haritası.
+"""Mind map verisi: akış ve ilişki odaklı proje haritası.
 
-GELIS45 (revizyon): proje detayındaki "Mind Map" sekmesi dört mod sunar.
-- dependencies : function_calls tablosundan çağrı/bağımlılık grafı
+GELIS45 (revizyon 2): proje detayındaki "Mind Map" sekmesi dört mod sunar.
+- flow       : kökten derinlik katmanlı çağrı akışı + ana yol
+               (`dependencies` alias olarak kabul edilir)
 - technology   : dil, framework/kütüphane, veri katmanı, altyapı ve servisler
 - modules      : dosya/paket import-include ilişkileri
 - concepts     : mevcut ai_summary metinlerinden anahtar kavramlar
@@ -20,13 +21,14 @@ from backend.permission_manager import check_project_access
 
 bp = Blueprint('mindmap', __name__, url_prefix='/api/mindmap')
 
-MODES = ('dependencies', 'technology', 'modules', 'concepts')
-DEFAULT_MODE = 'dependencies'
+MODES = ('flow', 'technology', 'modules', 'concepts')
+MODE_ALIASES = {'dependencies': 'flow'}
+DEFAULT_MODE = 'flow'
 
 # Sade görünüm sınırları: varsayılanlar bilerek küçük. Kullanıcı limit/depth
 # parametreleriyle genişletebilir ama tavanlar da düşük tutulur.
-DEFAULT_DEPENDENCY_NODES = 18
-DEFAULT_DEPENDENCY_DEPTH = 1
+DEFAULT_FLOW_NODES = 20
+DEFAULT_FLOW_DEPTH = 4
 DEFAULT_TECHNOLOGY_NODES = 15
 DEFAULT_MODULE_FILES = 12
 DEFAULT_CONCEPT_LIMIT = 12
@@ -276,16 +278,27 @@ def _function_rows(project_id):
     return [dict(row) for row in rows]
 
 
-def _build_dependencies(project_id, project_name, limit, depth, focus=None):
+def _build_flow(project_id, project_name, limit, depth, focus=None):
+    """Entry/kök merkezli çağrı akışı: derinlik katmanları + ana yol.
+
+    Komşuluk grafı yerine yürütme yönü korunur: kökten başlayan BFS yalnızca
+    outgoing (caller -> callee) kenarları izler; kenarlar yalnızca ileri
+    katman geçişleridir (depth -> depth+1). En uzun katmanlı zincir ana yol
+    olarak işaretlenir.
+    """
     functions = _function_rows(project_id)
+    root_node = _root(project_id, project_name)
+    empty_stats = {'functions': len(functions), 'calls': 0, 'shown_functions': 0,
+                   'edges': 0, 'roots': [], 'centers': [], 'max_depth': 0,
+                   'main_path_length': 0}
     if not functions:
         return {
-            'mode': 'dependencies',
+            'mode': 'flow',
             'project': {'id': project_id, 'name': project_name},
-            'nodes': [_root(project_id, project_name)], 'edges': [],
+            'nodes': [root_node], 'edges': [],
             'truncated': False,
-            'message': 'Bağımlılık grafı için fonksiyon bulunamadı.',
-            'stats': {'functions': 0, 'calls': 0, 'shown_functions': 0, 'edges': 0},
+            'message': 'Akış çıkarılacak fonksiyon bulunamadı.',
+            'stats': empty_stats,
         }
 
     by_id = {row['id']: row for row in functions}
@@ -297,7 +310,7 @@ def _build_dependencies(project_id, project_name, limit, depth, focus=None):
 
     outgoing = defaultdict(set)
     incoming = defaultdict(set)
-    degree = Counter()
+    call_type = {}
     for call in calls:
         caller = call['caller_function_id']
         callee = call['callee_function_id']
@@ -305,55 +318,124 @@ def _build_dependencies(project_id, project_name, limit, depth, focus=None):
             continue
         outgoing[caller].add(callee)
         incoming[callee].add(caller)
-        degree[caller] += 1
-        degree[callee] += 1
+        call_type.setdefault((caller, callee), call['call_type'])
 
-    if not calls:
+    if not outgoing:
         return {
-            'mode': 'dependencies',
+            'mode': 'flow',
             'project': {'id': project_id, 'name': project_name},
-            'nodes': [_root(project_id, project_name)], 'edges': [],
+            'nodes': [root_node], 'edges': [],
             'truncated': False,
-            'message': 'Bu proje için function_calls bağımlılığı bulunamadı.',
-            'stats': {'functions': len(functions), 'calls': 0,
-                      'shown_functions': 0, 'edges': 0},
+            'message': 'Bu proje için çağrı akışı (function_calls) bulunamadı.',
+            'stats': empty_stats,
         }
 
-    # Tek merkez: verilen focus, yoksa en yüksek dereceli fonksiyon.
-    # Entry point'ler çoğu projede test `main`'leridir ve dereceleri düşüktür;
-    # merkezde zayıf bir düğüm sürükleyici olmaz. Eşit derecede entry yeğlenir.
+    def bfs(source, max_depth):
+        dist = {source: 0}
+        queue = deque([source])
+        while queue:
+            node = queue.popleft()
+            if dist[node] >= max_depth:
+                continue
+            for nxt in outgoing.get(node, ()):
+                if nxt not in dist:
+                    dist[nxt] = dist[node] + 1
+                    queue.append(nxt)
+        return dist
+
     if focus and int(focus) in by_id:
-        centers = [int(focus)]
+        root = int(focus)
     else:
-        ranked = sorted(by_id, key=lambda fid: (-degree[fid], not by_id[fid]['is_entry'], fid))
-        centers = ranked[:1]
+        entries = [fid for fid, row in by_id.items() if row['is_entry'] and fid in outgoing]
+        zero_in = [fid for fid in by_id if fid in outgoing and not incoming.get(fid)]
+        zero_in.sort(key=lambda fid: (-len(outgoing[fid]), fid))
+        candidates = list(dict.fromkeys(entries + zero_in[:20]))
+        if not candidates:
+            candidates = [max(outgoing, key=lambda fid: (len(outgoing[fid]), -fid))]
+        root = max(
+            candidates,
+            key=lambda fid: (
+                len(bfs(fid, depth)),
+                len(outgoing[fid]),
+                bool(by_id[fid]['is_entry']),
+            ),
+        )
 
-    # Katman katman BFS; her katmanda komşular dereceye göre sıralanır.
-    # Set yineleme sırası belirsiz olduğundan seçim deterministik değildir;
-    # sıralama bunu kaldırır ve en bağlantılı fonksiyonlar görünürde kalır.
-    selected = set(centers)
-    frontier = list(centers)
-    for _ in range(max(1, depth)):
-        candidates = set()
-        for fid in frontier:
-            candidates.update(outgoing.get(fid, ()))
-            candidates.update(incoming.get(fid, ()))
-        candidates.difference_update(selected)
-        ordered = sorted(candidates, key=lambda fid: (-degree[fid], fid))
-        next_frontier = []
-        for neighbor in ordered:
-            if len(selected) >= limit:
-                break
-            selected.add(neighbor)
-            next_frontier.append(neighbor)
-        frontier = next_frontier
-        if len(selected) >= limit or not frontier:
+    dist = bfs(root, max(1, depth))
+    if len(dist) < 2:
+        return {
+            'mode': 'flow',
+            'project': {'id': project_id, 'name': project_name},
+            'nodes': [root_node], 'edges': [],
+            'truncated': False,
+            'message': 'Kökten ilerleyen çağrı akışı bulunamadı.',
+            'stats': {**empty_stats, 'calls': len(calls), 'roots': [root],
+                      'centers': [root]},
+        }
+
+    forward = sorted(
+        (u, v) for u, targets in outgoing.items() if u in dist
+        for v in targets if v in dist and dist[v] == dist[u] + 1
+    )
+
+    # Ana yol: katmanlar arası en uzun zincir (DP, artan derinlik sırası).
+    preds = defaultdict(list)
+    for u, v in forward:
+        preds[v].append(u)
+    best_len = {root: 1}
+    best_pred = {}
+    for node in sorted(dist, key=lambda f: (dist[f], f)):
+        if node == root:
+            continue
+        cand = [(best_len[p], p) for p in preds.get(node, ()) if p in best_len]
+        if cand:
+            length, pred = max(cand)
+            best_len[node] = length + 1
+            best_pred[node] = pred
+    endpoint = max(best_len, key=lambda f: (best_len[f], dist[f], -f))
+    main_path = []
+    node = endpoint
+    while True:
+        main_path.append(node)
+        if node == root or node not in best_pred:
             break
+        node = best_pred[node]
+    main_path.reverse()
+    main_set = set(main_path)
+    main_edges = {(main_path[i], main_path[i + 1]) for i in range(len(main_path) - 1)}
 
-    reachable = sum(1 for fid in by_id if degree[fid] > 0)
-    truncated = len(selected) < reachable
+    def total_degree(fid):
+        return len(outgoing.get(fid, ())) + len(incoming.get(fid, ()))
+
+    # Seçim katman katman fan-out ile şişmesin diye BFS ağacı gibi genişler:
+    # her düğüm en fazla 3 çocuğu (önce ana yol çocuğu) akışa girer.
+    selected = set(main_path)
+    queue = deque([root])
+    queued = {root}
+    expanded = set()
+    while queue and len(selected) < limit:
+        node = queue.popleft()
+        queued.discard(node)
+        if node in expanded:
+            continue
+        expanded.add(node)
+        children = [
+            v for v in outgoing.get(node, ())
+            if v in dist and dist[v] == dist[node] + 1
+        ]
+        children.sort(key=lambda v: ((node, v) not in main_edges,
+                                     -total_degree(v), v))
+        for child in children[:3]:
+            if child not in selected:
+                if len(selected) >= limit:
+                    break
+                selected.add(child)
+            if child not in expanded and child not in queued:
+                queue.append(child)
+                queued.add(child)
+
     nodes = []
-    for fid in sorted(selected, key=lambda f: (f not in centers, -degree[f], f)):
+    for fid in sorted(selected, key=lambda f: (dist[f], _function_label(by_id[f]).lower(), f)):
         row = by_id[fid]
         nodes.append({
             'id': f'fn:{fid}',
@@ -362,46 +444,47 @@ def _build_dependencies(project_id, project_name, limit, depth, focus=None):
             'parent': None,
             'meta': {
                 'function_id': fid,
+                'depth': dist[fid],
+                'is_root': fid == root,
+                'is_center': fid == root,
+                'is_main_path': fid in main_set,
                 'function_type': row['package_name'],
                 'summary': _summary_excerpt(row['ai_summary']),
                 'is_entry': bool(row['is_entry']),
                 'is_external': bool(row['is_external']),
                 'external_source': row['external_source'],
-                'degree': degree[fid],
-                'is_center': fid in centers,
+                'degree': total_degree(fid),
             },
         })
 
-    edges = []
-    seen = set()
-    for call in calls:
-        caller, callee = call['caller_function_id'], call['callee_function_id']
-        if caller in selected and callee in selected:
-            key = (caller, callee)
-            if key in seen:
-                continue
-            seen.add(key)
-            edges.append({
-                'source': f'fn:{caller}',
-                'target': f'fn:{callee}',
-                'type': call['call_type'] or 'call',
-            })
+    edges = [
+        {
+            'source': f'fn:{u}',
+            'target': f'fn:{v}',
+            'type': call_type.get((u, v)) or 'call',
+            'main': (u, v) in main_edges,
+        }
+        for (u, v) in forward if u in selected and v in selected
+    ]
 
     return {
-        'mode': 'dependencies',
+        'mode': 'flow',
         'project': {'id': project_id, 'name': project_name},
         'nodes': nodes,
         'edges': edges,
-        'truncated': truncated,
+        'truncated': len(selected) < len(dist),
         'stats': {
             'functions': len(functions),
             'calls': len(calls),
             'shown_functions': len(selected),
             'edges': len(edges),
-            'centers': centers,
+            'roots': [root],
+            'centers': [root],
+            'max_depth': max((dist[f] for f in selected), default=0),
+            'main_path_length': len(main_path),
+            'reachable': len(dist),
         },
     }
-
 
 def _tech_key(text):
     return re.sub(r'[^a-z0-9]+', '', str(text or '').translate(_TR_MAP).lower())
@@ -764,6 +847,7 @@ def _build_concepts(project_id, project_name, limit):
 @check_project_access('read')
 def get_mindmap(project_id):
     mode = (request.args.get('mode') or DEFAULT_MODE).strip().lower()
+    mode = MODE_ALIASES.get(mode, mode)
     if mode not in MODES:
         return jsonify({'error': f"mode '{', '.join(MODES)}' değerlerinden biri olmalı"}), 400
 
@@ -773,12 +857,12 @@ def get_mindmap(project_id):
     project_name = project_rows[0]['name']
 
     try:
-        if mode == 'dependencies':
+        if mode == 'flow':
             limit = _clamp(request.args.get('limit', type=int),
-                           DEFAULT_DEPENDENCY_NODES, 5, 30)
-            depth = _clamp(request.args.get('depth', type=int), DEFAULT_DEPENDENCY_DEPTH, 1, 2)
-            payload = _build_dependencies(project_id, project_name, limit, depth,
-                                          request.args.get('focus'))
+                           DEFAULT_FLOW_NODES, 5, 40)
+            depth = _clamp(request.args.get('depth', type=int), DEFAULT_FLOW_DEPTH, 1, 6)
+            payload = _build_flow(project_id, project_name, limit, depth,
+                                  request.args.get('focus'))
         elif mode == 'technology':
             limit = _clamp(request.args.get('limit', type=int),
                            DEFAULT_TECHNOLOGY_NODES, 5, 30)

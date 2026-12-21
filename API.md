@@ -178,17 +178,18 @@ DB şeması değişmez; mevcut `function_calls`, `source_files`, `functions`,
 
 | Metod | Yol | Açıklama |
 |---|---|---|
-| GET | `/api/mindmap/project/<id>/?mode=dependencies` | `function_calls` çağrı grafı; en yüksek dereceli merkezli sade alt graf (varsayılan). |
-| GET | `/api/mindmap/project/<id>/?mode=dependencies&focus=<fid>&depth=1` | Belirtilen fonksiyon merkezli bağımlılık alt grafı. |
+| GET | `/api/mindmap/project/<id>/?mode=flow` | Kökten (entry / en ulaşılabilir düğüm) derinlik katmanlı çağrı akışı; ana yol kenarları `main:true`, düğüm meta'sında `depth`/`is_main_path` (varsayılan). `mode=dependencies` alias kabul edilir. |
+| GET | `/api/mindmap/project/<id>/?mode=flow&focus=<fid>&depth=4` | Belirtilen fonksiyondan başlayan çağrı akışı. |
 | GET | `/api/mindmap/project/<id>/?mode=technology` | Dil, framework/kütüphane, veri katmanı, altyapı ve servisler (kod + package taraması; dosya kanıtı meta'da). |
 | GET | `/api/mindmap/project/<id>/?mode=modules` | En bağlantılı dosyalar arası yerel import ilişkileri (kaynak koddan anlık parsing) + stdlib olmayan en sık harici modüller. |
 | GET | `/api/mindmap/project/<id>/?mode=concepts&limit=12` | AI özetlerinden TF-IDF ile çıkarılan kavramlar ve ilişkili fonksiyonlar. |
 
 - **Yetki:** `check_project_access('read')` (oturum + proje okuma izni).
-- `mode` yalnızca `dependencies`, `technology`, `modules`, `concepts` olabilir; aksi halde `400`.
-- Sade görünüm sınırları (bilerek düşük): `limit` varsayılanları dependencies 18,
-  technology 15, modules 12 dosya, concepts 12; tavanlar 20–30 aralığında.
-  `depth` 1–2, `focus` fonksiyon id.
+- `mode` yalnızca `flow`, `technology`, `modules`, `concepts` olabilir
+  (`dependencies` → `flow` alias); aksi halde `400`.
+- Sade görünüm sınırları (bilerek düşük): `limit` varsayılanları flow 20,
+  technology 15, modules 12 dosya, concepts 12; tavanlar 20–40 aralığında.
+  `depth` (flow) 1–6 varsayılan 4, `focus` fonksiyon id.
 - Yanıt: `{ mode, project, nodes:[{id,label,type,parent,meta}], edges:[{source,target,type}], truncated, message?, stats }`.
 - Düğüm tipleri: `project`, `entry`, `function`, `external`, `category`, `technology`,
   `file`, `module`, `concept`. Kenar tipleri: `call_type` değerleri,
@@ -198,8 +199,9 @@ DB şeması değişmez; mevcut `function_calls`, `source_files`, `functions`,
   projede yükselir. AI tabanlı kavram üretimi GELIS46'ya bırakılmıştır.
 - Import verisi DB'de saklanmaz; `modules` modu `source_files.content` üzerinden
   anlık import/include parsing yapar (yeni tablo/migration yok).
-- Frontend: `frontend/js/mindmap-functions.js`; graf modlarında deterministik
-  halka yerleşimi (rastgele `cose` kaldırıldı), kavram/teknoloji modlarında
+- Frontend: `frontend/js/mindmap-functions.js`; akış modunda soldan sağa
+  derinlik katmanları (ana yol kırmızı), modüllerde deterministik halka
+  yerleşimi (rastgele `cose` kaldırıldı), kavram/teknoloji modlarında
   radial hiyerarşi + kademeli açma, arama, zoom/fit, PNG dışa aktarma ve
   fonksiyon detayına geçiş.
 
